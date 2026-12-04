@@ -1,5 +1,6 @@
 //! Per-user base folders: XDG on Linux (`~/.config`, `~/.cache`), `%APPDATA%`
-//! (settings) and `%LOCALAPPDATA%` (cache) on Windows. Callers add `spinwave`.
+//! (settings) and `%LOCALAPPDATA%` (cache) on Windows, and the user Library
+//! on macOS. Callers add `spinwave`.
 
 use std::path::PathBuf;
 
@@ -11,9 +12,11 @@ fn base(xdg_var: &str, home_sub: &str, windows_var: &str) -> Option<PathBuf> {
 }
 
 pub fn config_home() -> Option<PathBuf> {
-    base("XDG_CONFIG_HOME", ".config", "APPDATA")
+    let home_sub = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" };
+    base("XDG_CONFIG_HOME", home_sub, "APPDATA")
 }
 
 pub fn cache_home() -> Option<PathBuf> {
-    base("XDG_CACHE_HOME", ".cache", "LOCALAPPDATA")
+    let home_sub = if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" };
+    base("XDG_CACHE_HOME", home_sub, "LOCALAPPDATA")
 }

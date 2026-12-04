@@ -178,19 +178,20 @@ ScrollView {
                             font.weight: Font.Medium
                         }
                         Text {
-                            text: qsTr("Light or dark surfaces")
+                            text: qsTr("Follow the system or choose light or dark")
                             color: Theme.onSurfaceVariant
                             font.family: "Roboto"
                             font.pixelSize: 13
                         }
                     }
                     Segmented {
-                        current: Theme.dark ? 1 : 0
+                        current: model.findIndex(option => option.id === Theme.appearance)
                         model: [
-                            { icon: "light_mode", text: qsTr("Light") },
-                            { icon: "dark_mode", text: qsTr("Dark") }
+                            { id: "system", icon: "brightness_auto", text: qsTr("System") },
+                            { id: "light", icon: "light_mode", text: qsTr("Light") },
+                            { id: "dark", icon: "dark_mode", text: qsTr("Dark") }
                         ]
-                        onPicked: (i) => Theme.setDark(i === 1)
+                        onPicked: (i) => Theme.setAppearance(model[i].id)
                     }
                 }
 

@@ -70,27 +70,26 @@ pub fn palette(seed: &str, dark: bool) -> &'static Row {
     }
 }
 
-/// Saved choice: `~/.config/spinwave/theme` holding "<seed> <dark|light>".
+/// Saved choice: `~/.config/spinwave/theme` holding "<seed> <dark|light|system>".
 #[cfg(not(test))]
 fn theme_file() -> Option<std::path::PathBuf> {
     Some(crate::paths::config_home()?.join("spinwave").join("theme"))
 }
 
 /// Parse a saved choice; `None` for anything unexpected (defaults win).
-fn parse_saved(text: &str) -> Option<(String, bool)> {
+fn parse_saved(text: &str) -> Option<(String, String)> {
     let mut parts = text.split_whitespace();
     let seed = parts.next()?;
-    let dark = match parts.next()? {
-        "dark" => true,
-        "light" => false,
-        _ => return None,
-    };
-    SEEDS.iter().any(|(id, _)| *id == seed).then(|| (seed.to_string(), dark))
+    let appearance = parts.next()?;
+    (SEEDS.iter().any(|(id, _)| *id == seed) && matches!(appearance, "system" | "light" | "dark"))
+        .then(|| (seed.to_string(), appearance.to_string()))
 }
 
 /// QML `Theme` singleton: the seed + dark choice and the resolved roles.
 pub struct Theme {
     seed: String,
+    appearance: String,
+    system_dark: bool,
     dark: bool,
     primary: String,
     on_primary: String,
@@ -119,6 +118,8 @@ impl Default for Theme {
     fn default() -> Self {
         let mut t = Self {
             seed: "ember".to_string(),
+            appearance: if cfg!(target_os = "macos") { "system" } else { "dark" }.to_string(),
+            system_dark: true,
             dark: true,
             primary: String::new(),
             on_primary: String::new(),
@@ -144,12 +145,12 @@ impl Default for Theme {
         };
         // Tests keep the fixed default instead of the user's saved choice.
         #[cfg(not(test))]
-        if let Some((seed, dark)) = theme_file()
+        if let Some((seed, appearance)) = theme_file()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|text| parse_saved(&text))
         {
             t.seed = seed;
-            t.dark = dark;
+            t.appearance = appearance;
         }
         t.resolve();
         t
@@ -159,6 +160,7 @@ impl Default for Theme {
 impl Theme {
     /// Copy the active palette row into the role fields (signal-free).
     fn resolve(&mut self) {
+        self.dark = self.appearance == "dark" || (self.appearance == "system" && self.system_dark);
         let row = palette(&self.seed, self.dark);
         self.primary = row[0].to_string();
         self.on_primary = row[1].to_string();
@@ -190,16 +192,12 @@ impl Theme {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let mode = if self.dark { "dark" } else { "light" };
-            let _ = std::fs::write(path, format!("{} {mode}\n", self.seed));
+            let _ = std::fs::write(path, format!("{} {}\n", self.seed, self.appearance));
         }
     }
 
     fn refresh(&mut self) {
         self.resolve();
-        #[cfg(not(test))]
-        self.save();
-        self.seed_changed();
         self.dark_changed();
         self.primary_changed();
         self.on_primary_changed();
@@ -229,6 +227,7 @@ impl Theme {
 impl Theme {
     qproperty!("seed", Member = seed, Notify = seed_changed);
     qproperty!("dark", Member = dark, Notify = dark_changed);
+    qproperty!("appearance", Member = appearance, Notify = appearance_changed);
     qproperty!("primary", Member = primary, Notify = primary_changed);
     qproperty!("onPrimary", Member = on_primary, Notify = on_primary_changed);
     qproperty!("primaryContainer", Member = primary_container, Notify = primary_container_changed);
@@ -255,6 +254,8 @@ impl Theme {
     fn seed_changed(&mut self);
     #[qsignal]
     fn dark_changed(&mut self);
+    #[qsignal]
+    fn appearance_changed(&mut self);
     #[qsignal]
     fn primary_changed(&mut self);
     #[qsignal]
@@ -303,14 +304,28 @@ impl Theme {
     fn set_seed(&mut self, seed: String) {
         if SEEDS.iter().any(|(id, _)| *id == seed) && seed != self.seed {
             self.seed = seed;
+            #[cfg(not(test))]
+            self.save();
             self.refresh();
+            self.seed_changed();
         }
     }
 
     #[qslot]
-    fn set_dark(&mut self, dark: bool) {
-        if dark != self.dark {
-            self.dark = dark;
+    fn set_appearance(&mut self, appearance: String) {
+        if matches!(appearance.as_str(), "system" | "light" | "dark") && appearance != self.appearance {
+            self.appearance = appearance;
+            #[cfg(not(test))]
+            self.save();
+            self.refresh();
+            self.appearance_changed();
+        }
+    }
+
+    #[qslot]
+    fn set_system_dark(&mut self, dark: bool) {
+        self.system_dark = dark;
+        if self.appearance == "system" && dark != self.dark {
             self.refresh();
         }
     }
@@ -344,8 +359,9 @@ mod tests {
 
     #[test]
     fn saved_choice_parses_strictly() {
-        assert_eq!(parse_saved("mono light\n"), Some(("mono".to_string(), false)));
-        assert_eq!(parse_saved("ocean dark"), Some(("ocean".to_string(), true)));
+        assert_eq!(parse_saved("mono light\n"), Some(("mono".to_string(), "light".to_string())));
+        assert_eq!(parse_saved("ocean dark"), Some(("ocean".to_string(), "dark".to_string())));
+        assert_eq!(parse_saved("ocean system"), Some(("ocean".to_string(), "system".to_string())));
         assert_eq!(parse_saved("bogus dark"), None);
         assert_eq!(parse_saved("ocean"), None);
     }

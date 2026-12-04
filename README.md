@@ -20,7 +20,7 @@ Rust under the hood, a Qt Quick UI in Material 3 Expressive on top.
 - **Better search.** Merges the signed-in and guest Songs results, then ranks by how well the title matches and by play count. So "Hello" finds Adele first.
 - **Lyrics.** Tap the mic button and the art pane turns into the song's lyrics over a blurred, tinted cover, whenever YouTube Music has them.
 - **Your YouTube likes.** Hearts come from your Liked Music, and liking a song here likes it on YouTube Music too.
-- **Works with your OS media controls.** GNOME's media panel, media keys and the lock screen see what's playing and can control it (MPRIS).
+- **Works with your OS media controls.** Spinwave integrates with MPRIS on Linux, Windows media controls and Now Playing on macOS.
 - **Low-performance mode.** One switch in Settings turns off animations and next-song preloading, and draws without the graphics card, for older or busy machines.
 - **Queue that makes sense.** Playing a row queues the list around it. Shuffle, repeat one/all, radio and autoplay of similar songs are all there, and the next track is prefetched so Next is instant.
 
@@ -40,21 +40,26 @@ Rust under the hood, a Qt Quick UI in Material 3 Expressive on top.
 - **Requires YouTube Music Premium.** Playback is gated on a verified Premium account. The app never removes, skips or blocks ads.
 - **Streams only.** Nothing is downloaded, saved or exported. Stream URLs live in memory only and are never logged or written to disk.
 - **Secrets stay in your OS keyring.** Sign-in happens in a separate browser window, so your password never touches the app. The resulting session cookie goes straight to the system keyring, and logs are redacted.
-- **Cache is metadata only.** `~/.cache/spinwave/` holds titles, ids and artwork links. Settings live in `~/.config/spinwave/`.
+- **Cache is metadata only.** It holds titles, ids and artwork links. On macOS the cache lives in `~/Library/Caches/spinwave/` and settings live in `~/Library/Application Support/spinwave/`.
 
 This is an unofficial client and is not affiliated with or endorsed by Google or YouTube.
 
+## Installing
+
+Download the package for your system from [GitHub Releases](https://github.com/Shadrous/spinwave/releases).
+
+- **macOS:** Unzip the Apple silicon (`arm64`) or Intel (`x86_64`) archive and move `Spinwave.app` to Applications. Spinwave uses the native title bar, tiling, and full-screen controls, and follows the system appearance by default. The bundles are ad-hoc signed. If macOS blocks the first launch, you can approve it in System Settings → Privacy & Security.
+- **Windows:** Unzip the x64 archive and run `spinwave.exe`. Browser sign-in uses Edge WebView2.
+- **Linux:** Install the Flatpak bundle with `flatpak install ./Spinwave-linux-x86_64.flatpak`.
+
 ## Building
 
-Linux for now; other platforms are planned.
+All platforms need stable Rust and Qt 6.11 or later with `qmake` on your `PATH`. Set `QMAKE` if several Qt versions are installed.
 
-**Requirements**
-
-- Rust (stable) and **Qt 6.11** with `qmake6` on your `PATH` (bindings via [QtBridge](https://crates.io/crates/qtbridge))
-- ALSA/PipeWire audio (playback uses `rodio`)
-- A Secret Service keyring (GNOME Keyring, KWallet, …)
-- For browser sign-in: `python3-gobject` and `webkit2gtk4.1`. Without them, the app falls back to pasting a cookie header.
-- Fonts: [Material Symbols Rounded](https://fonts.google.com/icons), [Google Sans Flex](https://fonts.google.com/specimen/Google+Sans+Flex) and [Roboto](https://fonts.google.com/specimen/Roboto). Put them in `~/.local/share/fonts/` and run `fc-cache -f`; without them, icons show up as words.
+- **macOS:** Install the Xcode Command Line Tools and the Qt desktop SDK with Qt Quick. Spinwave uses Core Audio, Keychain and the system WKWebView.
+- **Windows:** Use the MSVC Rust toolchain and the Qt MSVC SDK.
+- **Linux:** Install the ALSA development libraries and have a Secret Service keyring running (such as GNOME Keyring). Browser sign-in also needs PyGObject and WebKitGTK 4.1.
+- **Fonts:** Run `bash packaging/fetch-fonts.sh fonts` to populate the checkout with the same fonts as the packaged builds.
 
 **Build and run**
 

@@ -135,6 +135,7 @@ pub struct Backend {
     toast_serial: i32,
     // Worker results (playlist edits) waiting for `poll_actions` to show.
     action_results: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pending_actions: i32,
     // Artist / album page the shell shows ("" = none).
     page_kind: String,
     page_id: String,
@@ -271,6 +272,7 @@ struct PlaybackLoad {
 
 impl Default for Backend {
     fn default() -> Self {
+        let prefs = crate::prefs::load();
         Self {
             // Explicit empty state: nothing playing, no fake track. The
             // header shows "Browse", the player lane shows 0:00, and the
@@ -296,9 +298,9 @@ impl Default for Backend {
             volume: 0.8,
             radio_on: false,
             autoplay_on: true,
-            resume_enabled: crate::prefs::load().resume,
-            resume_position: crate::prefs::load().resume_position,
-            low_performance: crate::prefs::load().low_performance,
+            resume_enabled: prefs.resume,
+            resume_position: prefs.resume_position,
+            low_performance: prefs.low_performance,
             resume_at: None,
             media: None,
             queue: Queue::new(),
@@ -316,6 +318,7 @@ impl Default for Backend {
             toast_text: String::new(),
             toast_serial: 0,
             action_results: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            pending_actions: 0,
             page_kind: String::new(),
             page_id: String::new(),
             page_title: String::new(),
@@ -1149,6 +1152,7 @@ impl Backend {
     qproperty!("ratingsVersion", Member = ratings_version, Notify = ratings_changed);
     qproperty!("toastText", Member = toast_text, Notify = toast_changed);
     qproperty!("toastSerial", Member = toast_serial, Notify = toast_changed);
+    qproperty!("pendingActions", Member = pending_actions, Notify = pending_actions_changed);
     qproperty!("pageKind", Member = page_kind, Notify = page_changed);
     qproperty!("pageId", Member = page_id, Notify = page_changed);
     qproperty!("pageTitle", Member = page_title, Notify = page_changed);
@@ -1214,6 +1218,8 @@ impl Backend {
     #[qsignal]
     fn toast_changed(&mut self);
     #[qsignal]
+    fn pending_actions_changed(&mut self);
+    #[qsignal]
     fn page_changed(&mut self);
     /// The upcoming lane changed (add / move); counts may not have.
     #[qsignal]
@@ -1269,6 +1275,7 @@ impl Backend {
         // Windows attaches to the shown window, which may not exist at restore.
         if cfg!(windows) && self.media.is_none() {
             self.media = crate::media_controls::Media::start();
+            self.sync_media(true);
         }
         let Some(events) = self.media.as_ref().map(|m| m.take_events()) else {
             return;
@@ -1485,6 +1492,8 @@ impl Backend {
             .unwrap_or_default();
         crate::ytmusic::library::forget_playlist_row(&playlist_id, &video_id);
         self.playlist_rows_changed();
+        self.pending_actions += 1;
+        self.pending_actions_changed();
         let results = self.action_results.clone();
         std::thread::spawn(move || {
             let videos = vec![serde_json::json!({ "videoId": video_id, "setVideoId": set_video_id })];
@@ -1511,6 +1520,8 @@ impl Backend {
         if video_id.is_empty() || playlist_id.is_empty() {
             return;
         }
+        self.pending_actions += 1;
+        self.pending_actions_changed();
         let results = self.action_results.clone();
         std::thread::spawn(move || {
             let ok = restored_client().is_some_and(|(yt, runtime)| {
@@ -1543,7 +1554,10 @@ impl Backend {
     #[qslot]
     fn poll_actions(&mut self) {
         let pending = self.action_results.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
+        let count = pending.len() as i32;
         if let Some(last) = pending.into_iter().last() {
+            self.pending_actions -= count;
+            self.pending_actions_changed();
             self.show_toast(last);
         }
     }
@@ -1647,21 +1661,21 @@ impl Backend {
         crate::legal::GOOGLE_PRIVACY_URL.to_string()
     }
 
-    /// Start the native sign-in window (WebKitGTK helper; Edge WebView2 via
-    /// `spinwave --sign-in` on Windows, see `sign_in.rs`) and return
+    /// Start the native sign-in window (WebKitGTK helper on Linux,
+    /// `spinwave --sign-in` on Windows and macOS) and return
     /// `"started"` or a short user-facing failure. The helper prints
     /// the Cookie header on stdout exactly once; [`Self::poll_browser_signin`]
     /// reads it after exit — no credential file, no shared browser profile.
     #[qslot]
     fn start_browser_signin(&mut self) -> String {
         self.cancel_browser_signin();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let command = std::env::current_exe().map(|exe| {
             let mut command = std::process::Command::new(exe);
             command.arg("--sign-in");
             command
         });
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         let command = {
             let python = std::env::var("SPINWAVE_PYTHON").unwrap_or_else(|_| "python3".to_string());
             let mut command = std::process::Command::new(python);
@@ -2357,19 +2371,6 @@ impl Backend {
     }
 }
 
-/// Silent keyring-restore log at launch (redacted): reports presence only,
-/// never blob bytes. The QML `restoreSession` slot performs the live probe
-/// and drives the session props; this line is the stderr counterpart so the
-/// journal shows the launch decision without secrets.
-fn maybe_restore_keyring_at_startup_log() {
-    let store = crate::auth::KeyringStore;
-    match crate::auth::Session::restore(&store) {
-        Ok(Some(_)) => eprintln!("session restore: stored session found; probing…"),
-        Ok(None) => eprintln!("session restore: no stored session"),
-        Err(e) => eprintln!("session restore failed: {e}"),
-    }
-}
-
 /// Env override for the QML entry point (resolution step (a)).
 const QML_DIR_ENV_VAR: &str = "SPINWAVE_QML_DIR";
 
@@ -2378,7 +2379,7 @@ const QML_DIR_ENV_VAR: &str = "SPINWAVE_QML_DIR";
 /// Resolution order:
 /// (a) `$SPINWAVE_QML_DIR/main.qml` when the env var is set,
 /// (b) executable-relative walk-up — `<exe-dir>/qml`, `<exe-dir>/../qml`,
-///     `<exe-dir>/../../qml` (covers installed and `target/debug` layouts),
+///     `<exe-dir>/../../qml`, plus each platform’s package resource path,
 /// (c) compile-time `CARGO_MANIFEST_DIR/qml/main.qml` (source-tree fallback —
 ///     a checked-out tree; never relied on in installed builds).
 ///
@@ -2405,15 +2406,10 @@ fn plain_path(path: &std::path::Path) -> String {
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
 }
 
-/// `file://` URL for a local path on Linux (`/a` -> `file:///a`) and
-/// Windows (`C:\a` -> `file:///C:/a`).
+/// Encode local paths for Qt, including spaces and fragment characters in
+/// Finder folders. Windows canonicalization adds a verbatim path prefix.
 fn file_url(path: &std::path::Path) -> String {
-    let text = plain_path(path).replace('\\', "/");
-    if text.starts_with('/') {
-        format!("file://{text}")
-    } else {
-        format!("file:///{text}")
-    }
+    reqwest::Url::from_file_path(path).expect("absolute resource path").into()
 }
 
 /// Pure core of [`resolve_qml_file`]: first existing candidate wins, else a
@@ -2431,6 +2427,9 @@ fn find_qml_file(
     }
     if let Some(exe) = exe_dir {
         searched.push(exe.join("qml/main.qml"));
+        // macOS application bundle: Contents/MacOS + Contents/Resources.
+        #[cfg(target_os = "macos")]
+        searched.push(exe.join("../Resources/qml/main.qml"));
         // Flatpak / Linux install: bin/spinwave + share/spinwave/qml.
         searched.push(exe.join("../share/spinwave/qml/main.qml"));
         searched.push(exe.join("../qml/main.qml"));
@@ -2487,7 +2486,7 @@ fn set_qt_env(key: &str, value: &str) {
 }
 
 fn main() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if std::env::args().nth(1).as_deref() == Some("--sign-in") {
         std::process::exit(sign_in::run());
     }
@@ -2504,9 +2503,6 @@ fn main() {
     if std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
         set_qt_env("QT_QUICK_CONTROLS_STYLE", "Fusion");
     }
-    // Silent keyring-restore log (redacted presence only). The live probe +
-    // prop updates happen in QML via `Backend.restoreSession()` on startup.
-    maybe_restore_keyring_at_startup_log();
     // File-based QML loading (no `qrc:`): the entry point resolves from
     // disk via `resolve_qml_file`, and its directory is added as an import
     // path so SIBLING components (Sidebar, CoverPanel, PlayerCard, …)
@@ -2593,9 +2589,11 @@ mod tests {
     }
 
     #[test]
-    fn file_urls_work_for_linux_and_windows_paths() {
+    fn file_urls_encode_reserved_characters() {
         use std::path::Path;
-        assert_eq!(super::file_url(Path::new("/opt/x/main.qml")), "file:///opt/x/main.qml");
+        #[cfg(unix)]
+        assert_eq!(super::file_url(Path::new("/opt/Spinwave #1/main.qml")), "file:///opt/Spinwave%20%231/main.qml");
+        #[cfg(windows)]
         assert_eq!(super::file_url(Path::new(r"\\?\C:\Spinwave\qml\main.qml")), "file:///C:/Spinwave/qml/main.qml");
         assert_eq!(super::plain_path(Path::new(r"\\?\C:\a")), r"C:\a");
     }

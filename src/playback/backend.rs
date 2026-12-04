@@ -23,6 +23,7 @@
 //! P4 gaps: resume/seek tuning on flaky links; gapless prefetch of the
 //! next-up URL (still in-memory, still short-lived).
 
+use bytes::Bytes;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 
@@ -265,10 +266,10 @@ struct HttpAudioStream {
     rt: tokio::runtime::Runtime,
     pos: u64,
     len: Option<u64>,
-    chunk: Vec<u8>,
+    chunk: Bytes,
     chunk_start: u64,
     // Read-ahead of the chunk after `chunk` (its start offset + task).
-    next: Option<(u64, tokio::task::JoinHandle<std::io::Result<Vec<u8>>>)>,
+    next: Option<(u64, tokio::task::JoinHandle<std::io::Result<Bytes>>)>,
 }
 
 /// Range chunk size per network read; 256 KiB is ~16 s of 128 kbps audio.
@@ -283,7 +284,7 @@ fn debug_audio() -> bool {
 }
 
 impl HttpAudioStream {
-    fn new(url: String, user_agent: &str, prefetched: &[u8]) -> Result<Self, PlaybackError> {
+    fn new(url: String, user_agent: &str, prefetched: Bytes) -> Result<Self, PlaybackError> {
         // One worker so read-aheads progress while the decoder is busy.
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -302,7 +303,7 @@ impl HttpAudioStream {
             rt,
             pos: 0,
             len: None,
-            chunk: prefetched.to_vec(),
+            chunk: prefetched,
             chunk_start: 0,
             next: None,
         };
@@ -387,7 +388,7 @@ impl HttpAudioStream {
 
 /// GET one Range chunk starting at `start` (memory only). Static error
 /// messages only: status/response errors would embed the URL.
-async fn fetch_range(client: reqwest::Client, url: String, start: u64) -> std::io::Result<Vec<u8>> {
+async fn fetch_range(client: reqwest::Client, url: String, start: u64) -> std::io::Result<Bytes> {
     let end = start.saturating_add(CHUNK_SIZE).saturating_sub(1);
     let response = client
         .get(&url)
@@ -411,13 +412,12 @@ async fn fetch_range(client: reqwest::Client, url: String, start: u64) -> std::i
         };
         std::io::Error::new(kind, "stream read failed")
     })?;
-    let bytes = response.bytes().await.map_err(|_| {
+    response.bytes().await.map_err(|_| {
         if debug_audio() {
             eprintln!("audio: stream body read failed");
         }
         std::io::Error::other("stream read failed")
-    })?;
-    Ok(bytes.to_vec())
+    })
 }
 
 impl Read for HttpAudioStream {
@@ -587,7 +587,7 @@ mod tests {
     fn stream_reads_ahead_across_chunks_and_seeks() {
         let data: Vec<u8> = (0..700 * 1024).map(|i| (i % 251) as u8).collect();
         let (url, hits) = range_server(data.clone());
-        let first = &data[..CHUNK_SIZE as usize];
+        let first = Bytes::copy_from_slice(&data[..CHUNK_SIZE as usize]);
         let mut stream = HttpAudioStream::new(url, "test-ua", first).unwrap();
         let mut out = vec![0u8; data.len()];
         stream.read_exact(&mut out).unwrap();

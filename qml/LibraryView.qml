@@ -77,6 +77,7 @@ Item {
                     anchors.fill: parent
                     radius: 16
                     source: card.art
+                    sourceSize: Qt.size(128, 128)
                 }
             }
             ColumnLayout {

@@ -15,15 +15,18 @@ ApplicationWindow {
     visible: true
     width: 1280
     height: 800
-    minimumWidth: 720
-    minimumHeight: 560
+    minimumWidth: nativeWindow ? 560 : 720
+    minimumHeight: nativeWindow ? 450 : 560
     title: Backend.title.length > 0 ? Backend.title + " · " + qsTr("Spinwave") : qsTr("Spinwave")
-    // Transparent so the rounded background below gives the frameless
-    // window soft corners (the compositor only rounds decorated windows).
-    color: "transparent"
+    readonly property bool nativeWindow: Qt.platform.os === "osx"
+    readonly property bool systemDark: Application.styleHints.colorScheme === Qt.ColorScheme.Dark
+    onSystemDarkChanged: Theme.setSystemDark(systemDark)
+    color: nativeWindow ? Theme.surface : "transparent"
     font.family: "Roboto"
-    // The app draws its own title bar (window controls next to search).
-    flags: Qt.Window | Qt.FramelessWindowHint
+    // Cocoa handles window controls, full screen and tiling on macOS.
+    flags: Qt.Window | (nativeWindow
+        ? Qt.WindowFullscreenButtonHint | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
+        : Qt.FramelessWindowHint)
     readonly property bool maximized: visibility === Window.Maximized
     // Lyrics replace the cover art pane (mic button on the player).
     property bool lyricsOn: false
@@ -48,10 +51,71 @@ ApplicationWindow {
 
     // Launch restore runs on a Rust worker; poll until it lands.
     Component.onCompleted: {
+        Theme.setSystemDark(systemDark)
         Backend.restoreSession()
         Backend.restorePlaybackSession()
     }
     onClosing: Backend.savePlaybackSession()
+
+    Loader {
+        active: root.nativeWindow
+        onLoaded: root.menuBar = item
+        sourceComponent: MenuBar {
+            Menu {
+                title: qsTr("File")
+                Action {
+                    text: qsTr("Settings…")
+                    shortcut: StandardKey.Preferences
+                    onTriggered: {
+                        if (contentRow.queueOnly) root.queueOpen = false
+                        rail.activeTab = "settings"
+                        contentHost.view = 3
+                    }
+                }
+                Action {
+                    text: qsTr("Close Window")
+                    shortcut: StandardKey.Close
+                    onTriggered: root.close()
+                }
+                Action {
+                    text: qsTr("Quit Spinwave")
+                    shortcut: StandardKey.Quit
+                    onTriggered: root.close()
+                }
+            }
+            Menu {
+                title: qsTr("Edit")
+                Action {
+                    text: qsTr("Find")
+                    shortcut: StandardKey.Find
+                    onTriggered: {
+                        if (contentRow.queueOnly) root.queueOpen = false
+                        contentHost.view = 0
+                        rail.activeTab = "home"
+                        searchField.forceActiveFocus(Qt.ShortcutFocusReason)
+                        searchField.selectAll()
+                    }
+                }
+            }
+            Menu {
+                title: qsTr("Window")
+                Action {
+                    text: qsTr("Minimize")
+                    shortcut: "Ctrl+M"
+                    onTriggered: root.showMinimized()
+                }
+                Action {
+                    text: root.visibility === Window.FullScreen ? qsTr("Exit Full Screen") : qsTr("Enter Full Screen")
+                    shortcut: StandardKey.FullScreen
+                    onTriggered: {
+                        if (root.visibility === Window.FullScreen) root.showNormal()
+                        else root.showFullScreen()
+                    }
+                }
+            }
+        }
+    }
+
     Timer {
         interval: 100
         repeat: true
@@ -63,10 +127,10 @@ ApplicationWindow {
     Timer {
         interval: 250
         repeat: true
-        running: true
+        running: Backend.videoId.length > 0 || Backend.pendingActions > 0
         onTriggered: {
-            Backend.pollMediaKeys()
-            Backend.pollActions()
+            if (Backend.videoId.length > 0) Backend.pollMediaKeys()
+            if (Backend.pendingActions > 0) Backend.pollActions()
         }
     }
     // Artist / album links anywhere open the page view; playlists open in Library.
@@ -106,10 +170,9 @@ ApplicationWindow {
         onRequestCookieFallback: cookieLogin.open()
     }
 
-    Rectangle {
-        anchors.fill: parent
+    background: Rectangle {
         // Concentric with the 28px panels 12px inside (28 + 12).
-        radius: root.maximized ? 0 : 40
+        radius: root.nativeWindow || root.maximized ? 0 : 40
         color: Theme.surface
     }
 
@@ -117,6 +180,7 @@ ApplicationWindow {
     // click maximizes. Controls on top take their own clicks first.
     Item {
         anchors.fill: parent
+        visible: !root.nativeWindow
         DragHandler {
             target: null
             onActiveChanged: if (active) root.startSystemMove()
@@ -148,7 +212,7 @@ ApplicationWindow {
             visible: root.coverShown
             Layout.preferredWidth: 360
             Layout.fillHeight: true
-            lyricsOn: root.lyricsOn
+            lyricsOn: root.lyricsOn && root.coverShown
         }
 
         ColumnLayout {
@@ -220,6 +284,7 @@ ApplicationWindow {
                 }
                 // Window controls, styled like the search pill.
                 Rectangle {
+                    visible: !root.nativeWindow
                     Layout.preferredHeight: 56
                     implicitWidth: windowButtons.implicitWidth + 16
                     radius: 28
@@ -285,20 +350,25 @@ ApplicationWindow {
                         onOpenLogin: browserLoginDialog.open()
                         onOpenUpgrade: upgradeDialog.open()
                     }
-                    SettingsView {
+                    Loader {
                         anchors.fill: parent
                         visible: contentHost.view === 3
-                        onOpenBrowserLogin: browserLoginDialog.open()
-                        onOpenCookieLogin: cookieLogin.open()
+                        active: false
+                        onVisibleChanged: if (visible) active = true
+                        sourceComponent: SettingsView {
+                            onOpenBrowserLogin: browserLoginDialog.open()
+                            onOpenCookieLogin: cookieLogin.open()
+                        }
                     }
                 }
 
-                QueuePanel {
+                Loader {
                     visible: root.queueOpen
+                    active: root.queueOpen
                     Layout.fillHeight: true
                     Layout.fillWidth: contentRow.queueOnly
                     Layout.preferredWidth: 340
-                    onClose: root.queueOpen = false
+                    sourceComponent: QueuePanel { onClose: root.queueOpen = false }
                 }
             }
 
@@ -362,12 +432,12 @@ ApplicationWindow {
             onActiveChanged: if (active) root.startSystemResize(parent.edges)
         }
     }
-    Grip { visible: !root.maximized; edges: Qt.LeftEdge; cursor: Qt.SizeHorCursor; x: 0; y: 12; width: 6; height: parent.height - 24 }
-    Grip { visible: !root.maximized; edges: Qt.RightEdge; cursor: Qt.SizeHorCursor; x: parent.width - 6; y: 12; width: 6; height: parent.height - 24 }
-    Grip { visible: !root.maximized; edges: Qt.TopEdge; cursor: Qt.SizeVerCursor; x: 12; y: 0; width: parent.width - 24; height: 6 }
-    Grip { visible: !root.maximized; edges: Qt.BottomEdge; cursor: Qt.SizeVerCursor; x: 12; y: parent.height - 6; width: parent.width - 24; height: 6 }
-    Grip { visible: !root.maximized; edges: Qt.TopEdge | Qt.LeftEdge; cursor: Qt.SizeFDiagCursor; width: 12; height: 12 }
-    Grip { visible: !root.maximized; edges: Qt.BottomEdge | Qt.RightEdge; cursor: Qt.SizeFDiagCursor; x: parent.width - 12; y: parent.height - 12; width: 12; height: 12 }
-    Grip { visible: !root.maximized; edges: Qt.TopEdge | Qt.RightEdge; cursor: Qt.SizeBDiagCursor; x: parent.width - 12; width: 12; height: 12 }
-    Grip { visible: !root.maximized; edges: Qt.BottomEdge | Qt.LeftEdge; cursor: Qt.SizeBDiagCursor; y: parent.height - 12; width: 12; height: 12 }
+    Grip { visible: !root.nativeWindow && !root.maximized; edges: Qt.LeftEdge; cursor: Qt.SizeHorCursor; x: 0; y: 12; width: 6; height: parent.height - 24 }
+    Grip { visible: !root.nativeWindow && !root.maximized; edges: Qt.RightEdge; cursor: Qt.SizeHorCursor; x: parent.width - 6; y: 12; width: 6; height: parent.height - 24 }
+    Grip { visible: !root.nativeWindow && !root.maximized; edges: Qt.TopEdge; cursor: Qt.SizeVerCursor; x: 12; y: 0; width: parent.width - 24; height: 6 }
+    Grip { visible: !root.nativeWindow && !root.maximized; edges: Qt.BottomEdge; cursor: Qt.SizeVerCursor; x: 12; y: parent.height - 6; width: parent.width - 24; height: 6 }
+    Grip { visible: !root.nativeWindow && !root.maximized; edges: Qt.TopEdge | Qt.LeftEdge; cursor: Qt.SizeFDiagCursor; width: 12; height: 12 }
+    Grip { visible: !root.nativeWindow && !root.maximized; edges: Qt.BottomEdge | Qt.RightEdge; cursor: Qt.SizeFDiagCursor; x: parent.width - 12; y: parent.height - 12; width: 12; height: 12 }
+    Grip { visible: !root.nativeWindow && !root.maximized; edges: Qt.TopEdge | Qt.RightEdge; cursor: Qt.SizeBDiagCursor; x: parent.width - 12; width: 12; height: 12 }
+    Grip { visible: !root.nativeWindow && !root.maximized; edges: Qt.BottomEdge | Qt.LeftEdge; cursor: Qt.SizeBDiagCursor; y: parent.height - 12; width: 12; height: 12 }
 }

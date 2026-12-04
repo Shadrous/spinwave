@@ -39,7 +39,7 @@ Rectangle {
     // the end of a track (Rust side).
     Timer {
         interval: 1000
-        running: true
+        running: Backend.isLoggedIn || Backend.isPlaying
         repeat: true
         onTriggered: Backend.tickPosition()
     }
@@ -70,6 +70,7 @@ Rectangle {
                 spacing: 12
 
                 Rectangle {
+                    visible: controls.sideWidth >= 156
                     Layout.preferredWidth: 56
                     Layout.preferredHeight: 56
                     radius: 16
@@ -91,6 +92,7 @@ Rectangle {
                         anchors.fill: parent
                         radius: 16
                         source: Backend.coverSource
+                        sourceSize: Qt.size(112, 112)
                     }
                 }
                 ColumnLayout {

@@ -1,17 +1,14 @@
-//! Windows browser sign-in (`spinwave --sign-in`): Google's YouTube Music
-//! sign-in in an InPrivate Edge WebView2 window, so cookies stay in memory.
+//! Browser sign-in (`spinwave --sign-in`) in a private system webview.
+//! Windows uses WebView2 and macOS uses WKWebView.
 //! The cookie manager is polled in-process; the `Cookie` header goes to
 //! stdout exactly once and the process exits 0. Closing the window first
 //! exits 2. Same contract as the Linux helper (`browser_login_helper.py`).
 
-/// Set once the Google session reaches YouTube Music.
-const PROOF: &str = "__Secure-3PAPISID";
-
 /// `name=value; ...` for the site's cookies, once they hold the proof cookie.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn cookie_header<'a>(cookies: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<String> {
     let pairs: Vec<_> = cookies.into_iter().filter(|(name, value)| !name.is_empty() && !value.is_empty()).collect();
-    pairs.iter().any(|(name, _)| *name == PROOF).then(|| {
+    pairs.iter().any(|(name, _)| *name == crate::auth::PROOF_COOKIE).then(|| {
         pairs.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("; ")
     })
 }
@@ -28,7 +25,12 @@ pub fn run() -> i32 {
     code
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+pub fn run() -> i32 {
+    window()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn window() -> i32 {
     use std::io::Write;
     use std::time::{Duration, Instant};
@@ -39,6 +41,7 @@ fn window() -> i32 {
     const SIGN_IN_URL: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube\
         &passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin\
         %3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
+    #[cfg(windows)]
     const LANDING: &str = "https://music.youtube.com/";
 
     let mut event_loop = EventLoop::new();
@@ -53,7 +56,7 @@ fn window() -> i32 {
     let webview = match wry::WebViewBuilder::new().with_incognito(true).with_url(SIGN_IN_URL).build(&window) {
         Ok(webview) => webview,
         Err(_) => {
-            eprintln!("Edge WebView2 is unavailable");
+            eprintln!("The system webview is unavailable");
             return 3;
         }
     };
@@ -67,7 +70,15 @@ fn window() -> i32 {
         }
         if Instant::now() >= next_poll {
             next_poll = Instant::now() + Duration::from_millis(600);
+            #[cfg(windows)]
             let cookies = webview.cookies_for_url(LANDING).unwrap_or_default();
+            // Wry’s WKWebView URL filter only checks for an exact domain
+            // match. YouTube also sets cookies scoped to the parent domain.
+            #[cfg(target_os = "macos")]
+            let cookies = webview.cookies().unwrap_or_default().into_iter().filter(|cookie| {
+                cookie.path() == Some("/")
+                    && matches!(cookie.domain(), Some("music.youtube.com" | "youtube.com"))
+            }).collect::<Vec<_>>();
             if let Some(header) = cookie_header(cookies.iter().map(|c| (c.name(), c.value()))) {
                 let mut out = std::io::stdout();
                 let _ = writeln!(out, "{header}");

@@ -3931,8 +3931,8 @@ dependencies = [
 name = "spinwave"
 version = "0.1.2"
 dependencies = [
+ "bytes",
  "cxx",
- "cxx-build",
  "keyring",
  "linkme",
  "qtbridge",

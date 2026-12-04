@@ -24,6 +24,7 @@ pub mod backend;
 pub mod player;
 pub mod queue;
 
+use bytes::Bytes;
 use crate::premium_gate::{GateStatus, PremiumGate};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -113,7 +114,7 @@ pub struct StreamTicket {
     duration_secs: Option<u32>,
     /// First ranged chunk fetched on the worker, so rodio's decoder probe
     /// never blocks the UI thread. Memory-only; dies with the ticket.
-    prefetched: Vec<u8>,
+    prefetched: Bytes,
 }
 
 impl StreamTicket {
@@ -132,7 +133,7 @@ impl StreamTicket {
             url: url.to_string(),
             user_agent: user_agent.to_string(),
             duration_secs: None,
-            prefetched: Vec::new(),
+            prefetched: Bytes::new(),
         })
     }
 
@@ -161,13 +162,13 @@ impl StreamTicket {
         self.duration_secs
     }
 
-    fn set_prefetch(&mut self, bytes: Vec<u8>) {
+    fn set_prefetch(&mut self, bytes: Bytes) {
         self.prefetched = bytes;
     }
 
     /// First chunk already fetched by the worker (empty when unavailable).
-    pub fn prefetched(&self) -> &[u8] {
-        &self.prefetched
+    pub fn prefetched(&self) -> Bytes {
+        self.prefetched.clone()
     }
 }
 
@@ -198,7 +199,7 @@ async fn prefetch_ticket(ticket: &mut StreamTicket) {
     }
     if let Ok(bytes) = response.bytes().await {
         if !bytes.is_empty() {
-            ticket.set_prefetch(bytes.to_vec());
+            ticket.set_prefetch(bytes);
         }
     }
 }

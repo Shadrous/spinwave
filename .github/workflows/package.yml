@@ -1,8 +1,7 @@
 name: Package
 
-# Builds the Windows app and the Linux Flatpak on GitHub's machines.
 # Run by hand (Actions tab > Package > Run workflow) or by pushing a v* tag,
-# which also attaches both files to a GitHub release.
+# which also attaches the packages to a GitHub release.
 on:
   workflow_dispatch:
   push:
@@ -23,7 +22,7 @@ jobs:
           key: qt-6.11.2-msvc2022_64
       - name: Install Qt
         if: steps.qt-cache.outputs.cache-hit != 'true'
-        run: python packaging/install-qt-windows.py C:\Qt 6.11.2
+        run: python packaging/install-qt.py C:\Qt 6.11.2
       - name: Put Qt on PATH
         shell: bash
         run: |
@@ -55,6 +54,51 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: Spinwave-windows-x64.zip
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: qt-cache
+        with:
+          path: ~/spinwave-qt
+          key: qt-macos-6.11.2-${{ hashFiles('packaging/install-qt.py') }}
+      - name: Install Qt
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        run: python3 packaging/install-qt.py "$HOME/spinwave-qt" 6.11.2
+      - name: Put Qt on PATH
+        run: |
+          qt="$HOME/spinwave-qt/bin"
+          echo "$qt" >> "$GITHUB_PATH"
+          echo "QMAKE=$qt/qmake" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked
+      - name: Build and bundle
+        run: |
+          cargo build --release --locked
+          bash packaging/macos/bundle.sh target/release/spinwave target/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spinwave-macos-${{ matrix.arch }}
+          path: target/dist/Spinwave-macos-${{ matrix.arch }}.zip
+          if-no-files-found: error
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/dist/Spinwave-macos-${{ matrix.arch }}.zip
 
   flatpak:
     runs-on: ubuntu-24.04
