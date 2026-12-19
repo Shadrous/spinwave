@@ -1,0 +1,47 @@
+[package]
+name = "spinwave-rugkit"
+version = "0.1.0"
+edition = "2021"  # same as the Qt app, so shared files compile identically
+license = "MIT"
+publish = false
+description = "Spinwave on rugkit, sharing the Qt app's data, auth and playback code."
+
+[[bin]]
+name = "spinwave-rugkit"
+path = "src/main.rs"
+
+[features]
+# Log what the heap holds and choose the allocator at launch; see src/diag.rs.
+diag = ["dep:mimalloc", "dep:libmimalloc-sys"]
+
+[dependencies]
+# To try local rugkit changes, build with
+# --config 'patch."https://github.com/Shadrous/rugkit".rugkit.path="<checkout>/crates/rugkit"'
+rugkit = { git = "https://github.com/Shadrous/rugkit" }
+# The same versions the Qt app uses (../Cargo.toml).
+bytes = "1"
+ytmusic-rs = "0.1"
+rodio = "0.22"
+# Lean audio backend (playback/lean.rs): cpal is the version rodio uses.
+cpal = "0.17"
+rtrb = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+reqwest = { version = "0.12", features = ["json", "cookies"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+keyring = "4"
+# Only for `--features diag` (src/diag.rs).
+mimalloc = { version = "0.1", default-features = false, optional = true }
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"], optional = true }
+# PNG output for `--snapshot` (rugkit already builds this crate).
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints.rust]
+# The shared models derive Qt roles only under cfg(spinwave_qt), set by the
+# Qt app's build.rs.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(spinwave_qt)"] }
+
+[profile.release]
+lto = "fat"
+strip = "symbols"
+codegen-units = 1

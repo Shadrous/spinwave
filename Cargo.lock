@@ -3932,6 +3932,7 @@ name = "spinwave"
 version = "0.1.2"
 dependencies = [
  "bytes",
+ "cpal",
  "cxx",
  "keyring",
  "linkme",
@@ -3939,6 +3940,7 @@ dependencies = [
  "qtbridge-build-utils",
  "reqwest",
  "rodio",
+ "rtrb",
  "serde",
  "serde_json",
  "souvlaki",

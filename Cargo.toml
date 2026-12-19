@@ -13,6 +13,9 @@ linkme = "0.3"
 ytmusic-rs = "0.1"
 # P3 (user-approved): audio playback. Float versions only.
 rodio = "0.22"
+# Lean audio backend (playback/lean.rs): cpal is the version rodio uses.
+cpal = "0.17"
+rtrb = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 reqwest = { version = "0.12", features = ["json", "cookies"] }
 serde = { version = "1", features = ["derive"] }

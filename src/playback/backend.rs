@@ -259,7 +259,7 @@ impl AudioBackend for RodioBackend {
 /// fetch at each chunk boundary was an audible ~0.5 s gap). Prior bytes are
 /// dropped, never accumulated to disk or memory caches. Implements `Seek` via
 /// position updates (+ a single HEAD for `SeekFrom::End` lengths).
-struct HttpAudioStream {
+pub(super) struct HttpAudioStream {
     // The short-lived URL (memory only; never logged — see error mapping).
     url: String,
     client: reqwest::Client,
@@ -284,7 +284,7 @@ fn debug_audio() -> bool {
 }
 
 impl HttpAudioStream {
-    fn new(url: String, user_agent: &str, prefetched: Bytes) -> Result<Self, PlaybackError> {
+    pub(super) fn new(url: String, user_agent: &str, prefetched: Bytes) -> Result<Self, PlaybackError> {
         // One worker so read-aheads progress while the decoder is busy.
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -546,12 +546,12 @@ impl AudioBackend for MockBackend {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Serves `data` over plain HTTP with Range support, one request per
     /// connection; counts requests.
-    fn range_server(data: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    pub(crate) fn range_server(data: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/a", listener.local_addr().unwrap());

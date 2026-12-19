@@ -21,6 +21,9 @@
 //! on worker threads and hands tickets to `backend::RodioBackend`.
 
 pub mod backend;
+// The rugkit prototype (ui-rugkit) plays through this; the Qt app still uses RodioBackend.
+#[cfg_attr(spinwave_qt, allow(dead_code))]
+pub mod lean;
 pub mod player;
 pub mod queue;
 
