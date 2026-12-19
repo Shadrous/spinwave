@@ -18,7 +18,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $version" "$contents/Info.plist"
 cp -R qml "$contents/Resources/qml"
 cp LICENSE "$contents/Resources/Spinwave-LICENSE.txt"
-sips -s format icns packaging/windows/spinwave.ico --out "$contents/Resources/Spinwave.icns"
+cp packaging/macos/Spinwave.icns "$contents/Resources/Spinwave.icns"
 bash packaging/fetch-fonts.sh "$contents/Resources/fonts"
 
 qt_libs=$("${QMAKE:-qmake}" -query QT_INSTALL_LIBS)

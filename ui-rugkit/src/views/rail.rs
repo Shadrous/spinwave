@@ -1,7 +1,7 @@
 //! The navigation rail.
 
 use rugkit::prelude::*;
-use rugkit::{Button, Stack};
+use rugkit::{Button, CanvasView, Stack, Transform, Vec2};
 
 use super::parts::{glyph, grow, insets, label};
 use super::Ctx;
@@ -39,6 +39,43 @@ fn item(cx: &Ctx, icon: &'static str, name: &'static str, screen: Screen) -> But
         .on_click(cx.act(move |app| app.go(screen)))
 }
 
+/// The app icon (`packaging/icon/spinwave.svg`), drawn at the rail's size.
+fn logo() -> CanvasView {
+    const SIDE: f64 = 52.0;
+    /// Distance between the spin's grooves, and their width, on a 240-unit tile.
+    const GROOVE: f64 = 19.0;
+    // Half circles on the left and right of the middle, one groove apart,
+    // join into a spin. Its first two turns are the S.
+    let turns = |which: std::ops::Range<u32>| {
+        let halves = which.flat_map(|turn| {
+            let r = GROOVE * f64::from(2 * turn + 1);
+            let half =
+                move |y: f64, side: u8| format!("M0 {}a{r} {r} 0 0 {side} 0-{}", y + r, 2.0 * r);
+            [half(-GROOVE, 1), half(GROOVE, 0)]
+        });
+        Path::from_svg_d(&halves.collect::<String>())
+    };
+    let (spin, s) = (turns(2..5), turns(0..2));
+    canvas(move |p, rect| {
+        p.fill_rect(rect, 14.0, hex("#3d7bff"));
+        p.with_clip(rect, 14.0, |p| {
+            let scale = rect.width() / 240.0;
+            let (sin, cos) = 18f64.to_radians().sin_cos();
+            let Point { x, y } = rect.center();
+            let unit = Transform {
+                coeffs: [cos, sin, -sin, cos, 0.0, 0.0].map(|c| c * scale),
+            }
+            .then(Transform::translate(Vec2::new(x, y)));
+            p.with_transform(unit, |p| {
+                p.stroke_path(&spin, GROOVE, hex("#6699ff"));
+                p.stroke_path(&s, GROOVE, Color::WHITE);
+            });
+        });
+    })
+    .width(SIDE)
+    .height(SIDE)
+}
+
 pub fn rail(cx: &Ctx) -> Stack {
     let c = colors();
     let s = cx.s;
@@ -50,12 +87,7 @@ pub fn rail(cx: &Ctx) -> Stack {
         }
     };
     column((
-        row((glyph("graphic_eq", 28.0, Color::WHITE),))
-            .justify(Justify::Center)
-            .width(52.0)
-            .height(52.0)
-            .radius(16.0)
-            .background(hex("#2f6bf0")),
+        logo(),
         grow().height(8.0).grow(0.0),
         item(cx, "home", "Home", Screen::Home),
         item(cx, "library_music", "Library", Screen::Library),

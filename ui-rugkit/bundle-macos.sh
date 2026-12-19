@@ -19,7 +19,7 @@ fi
 mkdir -p "$contents/MacOS" "$contents/Resources"
 install -m755 ui-rugkit/target/release/spinwave-{rugkit,sign-in} "$contents/MacOS/"
 cp LICENSE "$contents/Resources/Spinwave-LICENSE.txt"
-sips -s format icns packaging/windows/spinwave.ico --out "$contents/Resources/Spinwave.icns" >/dev/null
+cp packaging/macos/Spinwave.icns "$contents/Resources/Spinwave.icns"
 if [[ -n "${SPINWAVE_FONTS:-}" ]]; then
     ditto "$SPINWAVE_FONTS" "$contents/Resources/fonts"
 else
