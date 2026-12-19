@@ -7,7 +7,7 @@ use super::parts::{artwork, label, paint_art, scrolled};
 use super::Ctx;
 use crate::colors::colors;
 use crate::models;
-use crate::state::{COVER_WIDTH, GAP};
+use crate::state::{COVER_WIDTH, GAP, TITLE_BAR};
 
 /// Shown only while a song is on the player.
 pub fn cover_pane(cx: &Ctx) -> Stack {
@@ -42,7 +42,7 @@ pub fn cover_pane(cx: &Ctx) -> Stack {
     zstack((
         // A canvas keeps a fixed size, so size it to the pane.
         art.width(COVER_WIDTH)
-            .height(move || (s.window.get().height - 2.0 * GAP).max(0.0)),
+            .height(move || (s.window.get().height - TITLE_BAR - GAP).max(0.0)),
         column((place,))
             .align(Align::Start)
             .justify(Justify::Start)

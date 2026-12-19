@@ -217,6 +217,9 @@ impl Controller {
         self.refresh_queue_view();
         self.prefetch_next();
         self.sync_media(true);
+        // Quitting from the Dock ends the process without a word, so don't
+        // leave saving to the close.
+        self.save_queue();
     }
 
     /// Fetch the next song's ticket in the background so Next starts at once.
@@ -279,6 +282,7 @@ impl Controller {
                 }
                 self.s.playing.set(playing);
                 self.sync_media(true);
+                self.save_queue();
             }
             _ => {
                 let item = self.queue.current().cloned().or_else(|| self.queue.prev());

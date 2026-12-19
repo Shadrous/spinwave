@@ -22,7 +22,7 @@ use rugkit::{text_input, Stack};
 
 use crate::colors::colors;
 use crate::controller::Controller;
-use crate::state::{Screen, Signals, Source, GAP, QUEUE_WIDTH};
+use crate::state::{Screen, Signals, Source, GAP, QUEUE_WIDTH, TITLE_BAR};
 pub use parts::load_fonts;
 use parts::{grow, insets, label, pill, round_button, title, Fill};
 
@@ -61,7 +61,7 @@ impl Ctx {
 
 /// The whole window.
 pub fn window(cx: &Ctx) -> Stack {
-    let page = row((
+    let panes = row((
         rail::rail(cx),
         cover::cover_pane(cx),
         column((
@@ -79,8 +79,15 @@ pub fn window(cx: &Ctx) -> Stack {
         .grow(1.0),
     ))
     .gap(GAP)
-    .padding(GAP)
-    .align(Align::Stretch);
+    .padding(insets(0.0, GAP, GAP, GAP))
+    .align(Align::Stretch)
+    .fill_width()
+    .height(0.0)
+    .grow(1.0);
+    // The window has no title bar of its own: the app's background runs to
+    // the top, and this strip moves the window.
+    let page = column((column(()).height(TITLE_BAR).fill_width().draggable(), panes))
+        .align(Align::Stretch);
     let s = cx.s;
     zstack((
         // Sizes the stack to the window; everything else fills it.

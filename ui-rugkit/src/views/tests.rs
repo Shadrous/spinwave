@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use rugkit::prelude::*;
-use rugkit::{Harness, InputEvent, Ui};
+use rugkit::{Harness, InputEvent, Ui, WindowCommand};
 
 use super::{window, Ctx};
 use crate::controller::Controller;
@@ -64,7 +64,7 @@ fn a_rows_menu_opens_acts_and_closes() {
     cx.app.borrow_mut().preview_playing();
     ui.settle();
     // The dots at the end of the second row.
-    click(&cx, &mut ui, 1200.0 - 12.0 - 30.0, 394.0);
+    click(&cx, &mut ui, 1200.0 - 12.0 - 30.0, 414.0);
     let song = menu(&cx).expect("the menu opened").song;
     assert_eq!(song.title, "Song 1");
 
@@ -72,9 +72,9 @@ fn a_rows_menu_opens_acts_and_closes() {
     assert_eq!(cx.s.toast.get_untracked(), "Added to the queue");
     assert!(menu(&cx).is_none(), "choosing an action closes the menu");
 
-    click(&cx, &mut ui, 1200.0 - 12.0 - 30.0, 394.0);
+    click(&cx, &mut ui, 1200.0 - 12.0 - 30.0, 414.0);
     assert!(menu(&cx).is_some());
-    click(&cx, &mut ui, 600.0, 394.0);
+    click(&cx, &mut ui, 600.0, 414.0);
     assert!(menu(&cx).is_none(), "a click elsewhere closes it");
     assert!(cx.s.error.get_untracked().is_empty(), "and plays nothing");
 }
@@ -82,7 +82,7 @@ fn a_rows_menu_opens_acts_and_closes() {
 #[test]
 fn a_click_on_a_row_plays_it() {
     let (cx, mut ui) = app();
-    click(&cx, &mut ui, 400.0, 330.0);
+    click(&cx, &mut ui, 400.0, 350.0);
     assert!(cx.s.error.get_untracked().starts_with("Offline"));
     assert!(cx.s.menu.get_untracked().is_none());
 }
@@ -188,4 +188,25 @@ fn a_narrow_window_puts_the_queue_in_place_of_the_screen() {
     ui.settle();
     assert!(cx.s.queue_alone());
     assert!(!cx.s.cover_shown());
+}
+
+#[test]
+fn a_cover_that_arrives_late_is_drawn() {
+    let (cx, mut ui) = app();
+    for screen in [Screen::Home, Screen::History] {
+        cx.s.history.set(cx.s.songs.get_untracked());
+        cx.s.screen.set(screen);
+        ui.settle();
+        assert!(!ui.wants_frame());
+        cx.s.art_version.update(|version| version.1 += 1);
+        assert!(ui.wants_frame(), "{screen:?}");
+    }
+}
+
+#[test]
+fn the_strip_at_the_top_moves_the_window() {
+    let (_cx, mut ui) = app();
+    ui.take_commands();
+    ui.click_point(Point::new(600.0, 10.0));
+    assert_eq!(ui.take_commands(), vec![WindowCommand::DragWindow]);
 }

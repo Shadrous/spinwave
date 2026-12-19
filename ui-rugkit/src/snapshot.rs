@@ -59,7 +59,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         cx.app.borrow_mut().pump();
         if art::version() != last_art.0 {
             last_art = (art::version(), Instant::now());
-            cx.s.art_version.set(last_art.0);
+            cx.s.art_version.set((last_art.0, 0));
         }
         window.step(1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(50));

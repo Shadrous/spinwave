@@ -10,6 +10,8 @@ use crate::playback::PlaybackState;
 
 // Layout the views and the controller agree on, in logical pixels.
 pub const GAP: f64 = 12.0;
+/// Kept free at the top for the window's own buttons.
+pub const TITLE_BAR: f64 = 32.0;
 pub const RAIL_WIDTH: f64 = 80.0;
 pub const COVER_WIDTH: f64 = 360.0;
 pub const QUEUE_WIDTH: f64 = 340.0;
@@ -100,8 +102,8 @@ pub struct Signals {
     pub screen: Signal<Screen>,
     /// Window content size in logical pixels.
     pub window: Signal<Size>,
-    /// Bumped when cover art finishes downloading, so art painters redraw.
-    pub art_version: Signal<u64>,
+    /// Covers downloaded and decoded so far; changes when there's one to draw.
+    pub art_version: Signal<(u64, usize)>,
 
     // Home feed or search results.
     pub songs: Signal<Rows>,
@@ -190,7 +192,7 @@ impl Signals {
         Self {
             screen: signal(Screen::Home),
             window: signal(Size::new(1200.0, 740.0)),
-            art_version: signal(0),
+            art_version: signal((0, 0)),
             songs: rows(),
             cards: signal(Rc::default()),
             list_title: signal("Home".into()),

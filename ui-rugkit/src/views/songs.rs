@@ -71,7 +71,12 @@ pub fn song_list(cx: &Ctx, rows: Signal<Rows>, source: Source) -> VirtualList {
     let near_end = cx.near_end.clone();
     let (app, pointer) = (cx.app.clone(), cx.pointer.clone());
     virtual_list(
-        move || rows.with(|rows| rows.len()),
+        move || {
+            // The list repaints when this closure's signals change, not when
+            // those its rows read do; covers arrive after the rows.
+            let _ = s.art_version.get();
+            rows.with(|rows| rows.len())
+        },
         ROW,
         move |p, i, rect| {
             let rows = rows.get_untracked();

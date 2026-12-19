@@ -120,7 +120,15 @@ impl Spinwave {
             test.tick(&mut app);
         }
         drop(app);
-        self.cx.s.art_version.set_if_changed(art::version());
+        self.note_new_art();
+    }
+
+    /// Redraw the covers when one was downloaded or decoded. rugkit wakes the
+    /// window after decoding an image but doesn't ask for a frame itself.
+    fn note_new_art(&mut self) {
+        let decoded = rugkit::images::image_cache_stats().images;
+        let version = (art::version(), decoded);
+        self.cx.s.art_version.set_if_changed(version);
     }
 
     /// Views read colours while they're built, so a new choice rebuilds them.
@@ -174,7 +182,9 @@ impl App for Spinwave {
     /// draw only if that changed something on screen.
     fn woken(&mut self) -> bool {
         self.apply_background_work();
-        self.ui.woken()
+        let frame = self.ui.woken();
+        self.note_new_art();
+        frame || self.ui.wants_frame()
     }
 
     fn event(&mut self, event: &InputEvent) {
@@ -325,6 +335,7 @@ fn main() -> Result<(), rugkit::Error> {
             title: "Spinwave".into(),
             size: app.cx.s.window.get_untracked(),
             background: colors::colors().surface,
+            transparent_titlebar: true,
             menu_bar: Some(menu_bar()),
             ..WindowOptions::default()
         },
