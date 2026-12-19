@@ -162,7 +162,8 @@ pub struct Controller {
 
     // Account actions (account.rs).
     liked: HashSet<String>,
-    /// Ratings given before the liked songs loaded; they win over it.
+    /// Ratings given since signing in. They win over a loaded list, which may
+    /// have been fetched before them.
     rated: HashMap<String, bool>,
 
     toast_until: Option<Instant>,
@@ -184,8 +185,12 @@ fn runtime() -> Option<tokio::runtime::Runtime> {
         .ok()
 }
 
-/// A client for the stored session, for one worker.
+/// A client for the stored session, for one worker. Never in tests: they'd
+/// open the real keychain and act on the real account.
 fn client() -> Option<(ytmusicapi::YTMusic, tokio::runtime::Runtime)> {
+    if cfg!(test) {
+        return None;
+    }
     let (_session, yt) = crate::auth::Session::restore(&crate::auth::KeyringStore).ok()??;
     Some((yt, runtime()?))
 }

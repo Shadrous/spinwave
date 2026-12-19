@@ -250,9 +250,15 @@ impl Signals {
         !self.video_id.get().is_empty()
     }
 
-    /// The cover pane shows only with a song, and in a window wide enough.
-    pub fn cover_shown(&self) -> bool {
+    /// There's a song, and room for the cover pane beside the screen.
+    pub fn cover_fits(&self) -> bool {
         self.has_song() && self.window.get().width >= 960.0
+    }
+
+    /// Low-performance mode drops the big cover; its pane then only opens
+    /// for lyrics.
+    pub fn cover_shown(&self) -> bool {
+        self.cover_fits() && (!self.low_performance.get() || self.lyrics_on.get())
     }
 
     /// Width right of the rail and cover pane.

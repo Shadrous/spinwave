@@ -136,7 +136,7 @@ fn playback(cx: &Ctx) -> Stack {
         .opacity(move || if s.resume.get() { 1.0 } else { 0.4 }),
         setting(
             "Low-performance mode",
-            "Doesn't load the next song ahead of time",
+            "For older or busy computers: no animations or big cover, the time moves every 5 seconds, and the next song isn't loaded early",
             (toggle(s.low_performance).a11y_label("Low-performance mode"),),
         ),
     ))

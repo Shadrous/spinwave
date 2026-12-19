@@ -81,7 +81,7 @@ pub struct RodioBackend {
 /// A stream opened (and already seeked) off the UI thread by
 /// [`open_prepared`]; [`RodioBackend::play_prepared`] starts it instantly.
 pub struct PreparedStream {
-    decoder: rodio::Decoder<HttpAudioStream>,
+    decoder: super::decode::TrackDecoder,
     video_id: String,
     start_secs: u32,
 }
@@ -93,7 +93,7 @@ pub fn open_prepared(ticket: &StreamTicket, start_secs: u32) -> Result<PreparedS
         return Err(PlaybackError::Transport);
     }
     let stream = HttpAudioStream::new(ticket.stream_url().to_string(), ticket.user_agent(), ticket.prefetched())?;
-    let mut decoder = rodio::Decoder::new(stream).map_err(|_| PlaybackError::Transport)?;
+    let mut decoder = super::decode::TrackDecoder::new(stream)?;
     use rodio::Source;
     // A failed seek just starts from the top (better than no playback).
     let start_secs = match decoder.try_seek(Duration::from_secs(u64::from(start_secs))) {
@@ -177,11 +177,10 @@ impl AudioBackend for RodioBackend {
         )?;
         // Format sniffing reads from the network here (runtime only, never
         // in tests). Any decode failure is fail-closed transport.
-        let decoder = rodio::Decoder::new(stream).map_err(|_| {
+        let decoder = super::decode::TrackDecoder::new(stream).inspect_err(|_| {
             if debug_audio() {
                 eprintln!("audio: decoder could not read the stream");
             }
-            PlaybackError::Transport
         })?;
         self.pos_offset = 0;
         player.append(decoder);

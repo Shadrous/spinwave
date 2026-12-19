@@ -4,13 +4,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rugkit::prelude::*;
-use rugkit::Stack;
+use rugkit::{CanvasView, Stack, Transform, Vec2};
 
 use super::parts::{glyph, grow, insets, label, note, round_button};
 use super::{cover, Ctx};
 use crate::colors::colors;
 use crate::controller::Controller;
 use crate::playback::PlaybackState;
+use crate::state::Signals;
 
 fn time(secs: u32) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
@@ -78,14 +79,19 @@ fn controls(cx: &Ctx) -> Stack {
     };
     let extras = row((
         grow(),
-        round_button("favorite", "Like", 42.0, None, move || lit(s.liked.get()))
+        button("")
+            .flat()
+            .leading(heart(s))
+            .width(42.0)
+            .height(42.0)
+            .a11y_label("Like")
             .on_click(cx.act(current))
             .visible(move || s.has_song() && s.logged_in.get()),
         round_button("mic_external_on", "Lyrics", 42.0, None, move || {
             lit(s.lyrics_on.get())
         })
         .on_click(cx.act(Controller::toggle_lyrics))
-        .visible(move || s.cover_shown()),
+        .visible(move || s.cover_fits()),
         round_button("queue_music", "Queue", 42.0, None, move || {
             lit(s.queue_open.get())
         })
@@ -127,16 +133,50 @@ fn controls(cx: &Ctx) -> Stack {
     row((song, transport, extras)).gap(12.0).fill_width()
 }
 
+/// An outline that fills in when the song is liked: the colours of an on and
+/// an off button are close in some themes, and a thin outline hides them.
+fn heart(s: Signals) -> CanvasView {
+    const SIDE: f64 = 22.0;
+    let c = colors();
+    // On a 24-unit grid.
+    let shape = Path::from_svg_d(
+        "M12 20.5C7 16.2 3 12.9 3 8.7 3 6 5.1 4 7.6 4 9.4 4 11 4.9 12 6.3 \
+         13 4.9 14.6 4 16.4 4 18.9 4 21 6 21 8.7 21 12.9 17 16.2 12 20.5Z",
+    );
+    canvas(move |p, rect| {
+        let fit = Transform::scale(rect.width() / 24.0)
+            .then(Transform::translate(Vec2::new(rect.x0, rect.y0)));
+        p.with_transform(fit, |p| {
+            if s.liked.get() {
+                p.fill_path(&shape, c.primary);
+            } else {
+                p.stroke_path(&shape, 1.8, c.on_surface_variant);
+            }
+        });
+    })
+    .width(SIDE)
+    .height(SIDE)
+}
+
 fn seek_row(cx: &Ctx) -> Stack {
     let c = colors();
     let s = cx.s;
+    // Low-performance mode redraws the bar and the times every 5 s.
+    let position = memo(move || {
+        let position = s.position.get();
+        if s.low_performance.get() {
+            position - position % 5
+        } else {
+            position
+        }
+    });
     let app = cx.app.clone();
     // The bar's painted width, for turning a click into a fraction.
     let width = Rc::new(Cell::new(0.0f64));
     let painted = width.clone();
     let bar = canvas(move |p, rect| {
         painted.set(rect.width());
-        let (position, duration) = (f64::from(s.position.get()), f64::from(s.duration.get()));
+        let (position, duration) = (f64::from(position.get()), f64::from(s.duration.get()));
         let done = if duration > 0.0 {
             (position / duration).clamp(0.0, 1.0)
         } else {
@@ -158,11 +198,11 @@ fn seek_row(cx: &Ctx) -> Stack {
     .grow(1.0);
     // Equal-width digits: a tick must not change a label's width.
     row((
-        note(move || time(s.position.get()), 13.0).tabular_numbers(),
+        note(move || time(position.get()), 13.0).tabular_numbers(),
         bar,
         note(
             move || {
-                let left = s.duration.get().saturating_sub(s.position.get());
+                let left = s.duration.get().saturating_sub(position.get());
                 if left == 0 {
                     time(0)
                 } else {

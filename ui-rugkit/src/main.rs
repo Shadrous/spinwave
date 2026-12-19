@@ -220,7 +220,12 @@ impl App for Spinwave {
         }
         // Frames also come from input and animation; cheap when nothing is new.
         self.apply_background_work();
-        self.ui.draw(painter, frame);
+        let calm = self.cx.s.low_performance.get_untracked();
+        let frame = FrameInfo {
+            reduce_motion: frame.reduce_motion || calm,
+            ..*frame
+        };
+        self.ui.draw(painter, &frame);
         if self.cx.near_end.take() {
             self.cx.app.borrow_mut().load_more_songs();
         }

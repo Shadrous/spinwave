@@ -1,5 +1,5 @@
 //! Lean audio backend: the same decode as [`RodioBackend`](super::backend::RodioBackend)
-//! (rodio's symphonia decoder and sample-rate converter), without rodio's
+//! ([`TrackDecoder`] and rodio's sample-rate conversion), without rodio's
 //! per-sample player chain in the real-time callback.
 //!
 //! - A decode thread converts the stream to the device's rate and channel
@@ -27,6 +27,7 @@ use rodio::source::UniformSourceIterator;
 use rodio::Source;
 
 use super::backend::{clamp_volume, AudioBackend, HttpAudioStream};
+use super::decode::TrackDecoder;
 use super::{PlaybackError, StreamTicket};
 
 /// The decoded stream, converted to the device's rate and channel count.
@@ -262,7 +263,7 @@ impl AudioBackend for LeanBackend {
             ticket.user_agent(),
             ticket.prefetched(),
         )?;
-        let decoder = rodio::Decoder::new(stream).map_err(|_| PlaybackError::Transport)?;
+        let decoder = TrackDecoder::new(stream)?;
         self.start(Box::new(decoder), 0, true)
     }
 
@@ -299,8 +300,12 @@ impl AudioBackend for LeanBackend {
         };
         let base = match source.try_seek(Duration::from_secs(u64::from(secs))) {
             Ok(()) => secs,
-            // A failed seek keeps playing from where it was.
-            Err(_) => fallback,
+            // A failed seek leaves the stream anywhere, even at its end,
+            // which would skip the song: go back to where it was.
+            Err(_) => {
+                let _ = source.try_seek(Duration::from_secs(u64::from(fallback)));
+                fallback
+            }
         };
         if self.start(source, base, was_playing).is_err() {
             self.playing = false;
@@ -472,7 +477,7 @@ mod tests {
         let (url, _) = super::super::backend::tests::range_server(data);
         let open = |url: &str| {
             let stream = HttpAudioStream::new(url.to_string(), "test", bytes::Bytes::new()).unwrap();
-            Box::new(rodio::Decoder::new(stream).unwrap()) as Converted
+            Box::new(TrackDecoder::new(stream).unwrap()) as Converted
         };
         let mut b = LeanBackend::new();
         b.set_volume(0.0);
@@ -491,6 +496,13 @@ mod tests {
         std::thread::sleep(Duration::from_millis(700));
         assert_eq!(b.position_secs(), 60, "a paused seek must stay paused");
         b.resume();
+
+        // Back over more than the decoder's buffers: the song must go on.
+        b.seek(5);
+        std::thread::sleep(Duration::from_millis(1200));
+        let p = b.position_secs();
+        assert!((5..=7).contains(&p), "position after seeking back {p}");
+        assert!(!b.is_finished(), "seeking back ended the song");
 
         b.seek(170);
         std::thread::sleep(Duration::from_millis(1200));

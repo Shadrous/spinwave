@@ -210,3 +210,54 @@ fn the_strip_at_the_top_moves_the_window() {
     ui.click_point(Point::new(600.0, 10.0));
     assert_eq!(ui.take_commands(), vec![WindowCommand::DragWindow]);
 }
+
+#[test]
+fn a_like_stays_when_an_older_liked_list_arrives() {
+    let (cx, mut ui) = app();
+    cx.app.borrow_mut().preview_playing();
+    cx.s.logged_in.set(true);
+    ui.settle();
+    press(&mut ui, "Like");
+    assert!(cx.s.liked.get_untracked());
+    for _ in 0..2 {
+        cx.app.borrow_mut().finish_liked(Default::default());
+        assert!(cx.s.liked.get_untracked());
+    }
+    press(&mut ui, "Like");
+    assert!(!cx.s.liked.get_untracked(), "a second click takes it back");
+}
+
+#[test]
+fn the_seek_bar_never_reaches_the_end_of_the_song() {
+    let (cx, mut ui) = app();
+    cx.app.borrow_mut().preview_playing();
+    ui.settle();
+    let length = cx.s.duration.get_untracked();
+    for (fraction, at) in [(0.0, 0), (0.5, length / 2), (1.0, length - 2)] {
+        cx.app.borrow_mut().seek_fraction(fraction);
+        assert_eq!(cx.s.position.get_untracked(), at);
+        assert_eq!(cx.s.title.get_untracked(), "Song 0");
+    }
+}
+
+#[test]
+fn low_performance_mode_rests_between_ticks() {
+    let (cx, mut ui) = app();
+    cx.app.borrow_mut().preview_playing();
+    cx.s.position.set(10);
+    ui.settle();
+    assert!(cx.s.cover_shown());
+    cx.s.position.set(11);
+    assert!(ui.woken(), "the time moves every second");
+
+    cx.s.low_performance.set(true);
+    ui.settle();
+    assert!(!cx.s.cover_shown());
+    for (second, draws) in [(12, false), (14, false), (15, true), (16, false)] {
+        cx.s.position.set(second);
+        assert_eq!(ui.woken(), draws, "second {second}");
+        ui.settle();
+    }
+    press(&mut ui, "Lyrics");
+    assert!(cx.s.cover_shown(), "the pane still opens for lyrics");
+}

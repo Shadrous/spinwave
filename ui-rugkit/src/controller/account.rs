@@ -26,13 +26,13 @@ impl Controller {
         });
     }
 
-    pub(super) fn finish_liked(&mut self, ids: std::collections::HashSet<String>) {
+    pub(crate) fn finish_liked(&mut self, ids: std::collections::HashSet<String>) {
         self.liked = ids;
-        for (id, liked) in self.rated.drain() {
-            if liked {
-                self.liked.insert(id);
+        for (id, liked) in &self.rated {
+            if *liked {
+                self.liked.insert(id.clone());
             } else {
-                self.liked.remove(&id);
+                self.liked.remove(id);
             }
         }
         let current = self.s.video_id.get_untracked();

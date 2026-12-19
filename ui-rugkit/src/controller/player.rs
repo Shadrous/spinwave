@@ -333,7 +333,9 @@ impl Controller {
     }
 
     fn seek(&mut self, secs: u32) {
-        let secs = secs.min(self.s.duration.get_untracked());
+        // Stop short of the end, so aiming for the last seconds doesn't skip
+        // the song.
+        let secs = secs.min(self.s.duration.get_untracked().saturating_sub(2));
         if let Some((_, at)) = self.resume_at.as_mut() {
             *at = secs;
         } else if self.s.state.get_untracked() == PlaybackState::Playing {

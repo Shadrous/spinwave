@@ -9,15 +9,17 @@ use crate::colors::colors;
 use crate::models;
 use crate::state::{COVER_WIDTH, GAP, TITLE_BAR};
 
-/// Shown only while a song is on the player.
+/// Shown only while a song is on the player ([`cover_shown`](crate::state::Signals::cover_shown)).
 pub fn cover_pane(cx: &Ctx) -> Stack {
     let c = colors();
     let s = cx.s;
     let empty = c.container_low;
     let art = canvas(move |p, rect| {
         let _ = s.art_version.get();
-        let url = models::hires_thumbnail_url(&s.cover_url.get());
-        paint_art(p, rect, 0.0, &url, empty);
+        if !s.low_performance.get() {
+            let url = models::hires_thumbnail_url(&s.cover_url.get());
+            paint_art(p, rect, 0.0, &url, empty);
+        }
     });
     let place = row((label(
         move || {

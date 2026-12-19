@@ -27,10 +27,12 @@ rugkit = { git = "https://github.com/Shadrous/rugkit" }
 # The same versions the Qt app uses (../Cargo.toml).
 bytes = "1"
 ytmusic-rs = "0.1"
-rodio = "0.22"
+rodio = { version = "0.22", default-features = false, features = ["playback"] }
 # Lean audio backend (playback/lean.rs): cpal is the version rodio uses.
 cpal = "0.17"
 rtrb = "0.3"
+# Decodes the songs; rodio's own decoder can't seek back (playback/decode.rs).
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 reqwest = { version = "0.12", features = ["json", "cookies"] }
 serde = { version = "1", features = ["derive"] }
