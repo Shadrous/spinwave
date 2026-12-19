@@ -4,6 +4,9 @@
 //! - Pure queue logic: current / next-up / upcoming, [`LoopMode`]
 //!   off-all-one, shuffle, history-backed prev, and manual [`Queue::skip`]
 //!   (dequeues the next-up item once, revealing the following item).
+//! - Shuffle is a uniform RNG pick with a play memory: a song that has
+//!   played this run is not picked again until every song in the lane has
+//!   played. The memory lives in RAM only, so a restart clears it.
 //! - Radio/autoplay refill lands here via [`Queue::refill`]: callers feed
 //!   `get_watch_playlist` rows and only unseen `video_id`s are appended.
 //! - No network, no media bytes, no URLs here — items carry metadata
@@ -12,7 +15,9 @@
 //! P4 gaps: persist queue across restarts (library/polish); surface the
 //! queue into the QML popup model from the controller snapshot.
 
-use std::collections::VecDeque;
+use std::collections::hash_map::RandomState;
+use std::collections::{HashSet, VecDeque};
+use std::hash::{BuildHasher, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One queue entry: metadata only (never a media URL or media bytes).
@@ -128,6 +133,26 @@ impl From<&crate::models::Track> for QueueItem {
     }
 }
 
+/// Rows a list model handed over for the next queue (see
+/// [`stage_rows`]): the model copies its rows here and Backend takes them,
+/// so playing from a 5,000-row playlist never serializes it to JSON.
+static STAGED: std::sync::Mutex<Vec<QueueItem>> = std::sync::Mutex::new(Vec::new());
+
+/// Replace the staged rows (a list model's `stageQueue`).
+pub fn stage_rows(items: Vec<QueueItem>) {
+    if let Ok(mut staged) = STAGED.lock() {
+        *staged = items;
+    }
+}
+
+/// Take the staged rows, leaving none behind.
+pub fn take_staged() -> Vec<QueueItem> {
+    STAGED
+        .lock()
+        .map(|mut s| std::mem::take(&mut *s))
+        .unwrap_or_default()
+}
+
 /// Parse `m:ss` / `h:mm:ss` labels into seconds. Garbage becomes 0
 /// (fail-safe: unknown length never blocks the queue). Pure, unit-tested.
 pub fn parse_duration_label(s: &str) -> u32 {
@@ -188,6 +213,9 @@ pub struct Queue {
     shuffle: bool,
     loop_mode: LoopMode,
     rng: u64,
+    /// Video ids played since launch or since the last full shuffle cycle.
+    /// Never saved: a restart starts a fresh cycle.
+    played: HashSet<String>,
 }
 
 impl Default for Queue {
@@ -198,20 +226,14 @@ impl Default for Queue {
 
 impl Queue {
     pub fn new() -> Self {
-        // Non-zero xorshift seed (time-derived; tests assert set membership,
-        // never order, so this stays deterministic-safe).
-        let seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as u64)
-            .unwrap_or(0x9E37_79B9)
-            | 1;
         Self {
             current: None,
             upcoming: VecDeque::new(),
             history: Vec::new(),
             shuffle: false,
             loop_mode: LoopMode::Off,
-            rng: seed,
+            rng: random_seed(),
+            played: HashSet::new(),
         }
     }
 
@@ -232,8 +254,15 @@ impl Queue {
     }
 
     /// Upcoming lane (cloned preview for snapshots).
+    #[cfg(test)]
     pub fn upcoming_list(&self) -> Vec<QueueItem> {
         self.upcoming.iter().cloned().collect()
+    }
+
+    /// The first `n` upcoming rows, borrowed (Up next shows a page, and a
+    /// whole-playlist lane can be thousands long).
+    pub fn upcoming_head(&self, n: usize) -> impl Iterator<Item = &QueueItem> {
+        self.upcoming.iter().take(n)
     }
 
     /// Replace the queue with `items`, making `index` current. Duplicate
@@ -257,9 +286,16 @@ impl Queue {
             .iter()
             .position(|item| item.video_id == chosen.video_id)
             .unwrap_or(0);
-        self.history = unique[..pos].to_vec();
-        self.current = Some(unique[pos].clone());
-        self.upcoming = unique[pos + 1..].iter().cloned().collect();
+        self.upcoming = unique.split_off(pos + 1).into();
+        let current = unique.pop();
+        self.history = unique;
+        if let Some(cur) = &current {
+            self.played.insert(cur.video_id.clone());
+        }
+        self.current = current;
+        if self.shuffle {
+            self.fold_unplayed_history();
+        }
     }
 
     /// Remove `video_id` from the upcoming lane and return it (queue popup
@@ -342,8 +378,14 @@ impl Queue {
         if self.current.is_some() { self.history.len() + 1 } else { 0 }
     }
 
+    /// Turning shuffle on also moves rows that were queued before the
+    /// current one but never played into the lane, so the random pick
+    /// covers the whole list.
     pub fn set_shuffle(&mut self, shuffle: bool) {
         self.shuffle = shuffle;
+        if shuffle {
+            self.fold_unplayed_history();
+        }
     }
 
     pub fn set_loop_mode(&mut self, mode: LoopMode) {
@@ -366,6 +408,7 @@ impl Queue {
         if let Some(cur) = self.current.take() {
             self.history.push(cur);
         }
+        self.played.insert(item.video_id.clone());
         self.current = Some(item);
     }
 
@@ -385,38 +428,29 @@ impl Queue {
     /// Manual Next: like [`Queue::advance`] but never replays under `One`
     /// (the user asked for a different track).
     pub fn skip(&mut self) -> Option<QueueItem> {
-        // A shuffle pick rotates the lane so the rows after it come next
-        // (and the skipped-over rows wrap to the end): turning shuffle off
-        // continues from the picked song, not from the original front.
-        if self.shuffle && !self.upcoming.is_empty() {
-            let i = self.rand_below(self.upcoming.len());
-            self.upcoming.rotate_left(i);
-        }
-        let next = self.upcoming.pop_front();
-        match next {
-            Some(item) => {
+        let just_played = self.current.as_ref().map(|c| c.video_id.clone());
+        if self.upcoming.is_empty() {
+            if self.loop_mode == LoopMode::All
+                && (!self.history.is_empty() || self.current.is_some())
+            {
+                self.restart_all();
+            } else {
                 if let Some(cur) = self.current.take() {
                     self.history.push(cur);
                 }
-                self.current = Some(item.clone());
-                Some(item)
-            }
-            None => {
-                if self.loop_mode == LoopMode::All
-                    && (!self.history.is_empty() || self.current.is_some())
-                {
-                    self.restart_all();
-                    if let Some(item) = self.upcoming.pop_front() {
-                        self.current = Some(item.clone());
-                        return Some(item);
-                    }
-                }
-                if let Some(cur) = self.current.take() {
-                    self.history.push(cur);
-                }
-                None
+                return None;
             }
         }
+        if self.shuffle {
+            self.shuffle_to_front(just_played.as_deref());
+        }
+        let item = self.upcoming.pop_front()?;
+        if let Some(cur) = self.current.take() {
+            self.history.push(cur);
+        }
+        self.played.insert(item.video_id.clone());
+        self.current = Some(item.clone());
+        Some(item)
     }
 
     /// Previous track: restore the most recent history item, parking the
@@ -470,17 +504,67 @@ impl Queue {
         self.upcoming = items.into();
     }
 
+    /// Shuffle pick: choose uniformly among lane rows that haven't played
+    /// yet and rotate the lane so it's at the front (the rows after it come
+    /// next if shuffle is turned off). When every row has played, the cycle
+    /// is done: forget it and pick from the whole lane, avoiding the song
+    /// that just ended when there's any other choice.
+    fn shuffle_to_front(&mut self, just_played: Option<&str>) {
+        self.fold_unplayed_history();
+        let mut pool: Vec<usize> = (0..self.upcoming.len())
+            .filter(|&i| !self.played.contains(&self.upcoming[i].video_id))
+            .collect();
+        if pool.is_empty() {
+            self.played.clear();
+            pool = (0..self.upcoming.len())
+                .filter(|&i| Some(self.upcoming[i].video_id.as_str()) != just_played)
+                .collect();
+        }
+        if pool.is_empty() {
+            return; // single-song lane
+        }
+        let i = pool[self.rand_below(pool.len())];
+        self.upcoming.rotate_left(i);
+    }
+
+    /// Move never-played history rows (the rows above the one the user
+    /// clicked) to the end of the lane, keeping their order.
+    fn fold_unplayed_history(&mut self) {
+        if self
+            .history
+            .iter()
+            .all(|h| self.played.contains(&h.video_id))
+        {
+            return;
+        }
+        let (played, unplayed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.history)
+            .into_iter()
+            .partition(|h| self.played.contains(&h.video_id));
+        self.history = played;
+        self.upcoming.extend(unplayed);
+    }
+
+    /// Uniform integer in `0..n` from xorshift64* (Lemire's multiply-shift,
+    /// no modulo bias).
     fn rand_below(&mut self, n: usize) -> usize {
         debug_assert!(n > 0);
-        // xorshift64* (no extra deps for one shuffle pick).
         let mut x = self.rng;
         x ^= x >> 12;
         x ^= x << 25;
         x ^= x >> 27;
         self.rng = x;
-        let scaled = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as usize;
-        scaled % n
+        let r = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        ((u128::from(r) * n as u128) >> 64) as usize
     }
+}
+
+/// Non-zero RNG seed from the OS-random hasher keys mixed with the clock.
+fn random_seed() -> u64 {
+    let mut h = RandomState::new().build_hasher();
+    if let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        h.write_u128(d.as_nanos());
+    }
+    h.finish() | 1
 }
 
 #[cfg(test)]
@@ -612,6 +696,81 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(next, *expected, "picked {picked}");
+    }
+
+    #[test]
+    fn shuffle_never_repeats_until_the_cycle_is_done() {
+        let ids: Vec<String> = (0..20).map(|i| format!("s{i}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        for _ in 0..50 {
+            let mut q = queued(&refs);
+            q.set_shuffle(true);
+            q.set_loop_mode(LoopMode::All);
+            let mut seen = HashSet::new();
+            for _ in 0..ids.len() {
+                assert!(
+                    seen.insert(q.skip().unwrap().video_id),
+                    "repeat inside a cycle"
+                );
+            }
+            // Second cycle: again every song once, and never the one that just ended first.
+            let last = q.current().unwrap().video_id.clone();
+            let first = q.skip().unwrap().video_id;
+            assert_ne!(first, last, "no back-to-back repeat across cycles");
+            let mut second = HashSet::from([first]);
+            for _ in 1..ids.len() {
+                assert!(
+                    second.insert(q.skip().unwrap().video_id),
+                    "repeat in cycle two"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shuffle_covers_rows_above_the_clicked_one() {
+        let mut q = Queue::new();
+        q.set_shuffle(true);
+        let rows: Vec<QueueItem> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|id| item(id))
+            .collect();
+        q.set_from_list(rows, 3); // "d" current; a, b, c sit above it
+        assert_eq!(q.upcoming_list().len(), 4, "a, b, c folded in beside e");
+        let mut played = vec![q.current().unwrap().video_id.clone()];
+        while let Some(t) = q.skip() {
+            played.push(t.video_id);
+        }
+        played.sort_unstable();
+        assert_eq!(played, ["a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn play_memory_outlives_a_new_queue() {
+        let mut q = Queue::new();
+        q.set_shuffle(true);
+        q.set_from_list(vec![item("a"), item("b")], 0);
+        q.skip(); // a and b have both played this run
+        q.set_from_list(vec![item("x"), item("a"), item("b"), item("y")], 0);
+        let next_two = [q.skip().unwrap().video_id, q.skip().unwrap().video_id];
+        assert!(
+            next_two.contains(&"y".to_string()),
+            "unheard songs first: {next_two:?}"
+        );
+        assert!(
+            !next_two.contains(&"x".to_string()),
+            "x is current, not replayed"
+        );
+    }
+
+    #[test]
+    fn rand_below_stays_in_range_and_spreads() {
+        let mut q = Queue::new();
+        let mut hits = [0u32; 7];
+        for _ in 0..7000 {
+            hits[q.rand_below(7)] += 1;
+        }
+        assert!(hits.iter().all(|&h| (800..1200).contains(&h)), "{hits:?}");
     }
 
     #[test]

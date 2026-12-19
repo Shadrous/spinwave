@@ -1,5 +1,9 @@
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    // Shared data types derive Qt roles only in this (Qt) build; the rugkit
+    // shell compiles the same files without Qt.
+    println!("cargo::rustc-check-cfg=cfg(spinwave_qt)");
+    println!("cargo::rustc-cfg=spinwave_qt");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }

@@ -89,7 +89,8 @@ ScrollView {
         }, qsTr("Couldn't load music. Try again."))
     }
     function playList(index) {
-        Backend.playQueue(tracks.rowsJson(), index)
+        tracks.stageQueue()
+        Backend.playStaged(index, "")
     }
 
     Timer { id: loadPoll; interval: 100; repeat: true; onTriggered: browse.pollHome() }

@@ -167,20 +167,6 @@ type LikedLoad = (u64, std::collections::HashSet<String>);
 // read unliked until toggled. Raise it (one request per 100) if that bites.
 const LIKED_LIMIT: usize = 5000;
 
-/// Video ids in a `get_playlist`/`get_liked_songs` response.
-fn liked_ids_from_playlist(
-    playlist: &serde_json::Map<String, serde_json::Value>,
-) -> std::collections::HashSet<String> {
-    playlist
-        .get("tracks")
-        .and_then(|t| t.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|t| t.get("videoId")?.as_str())
-        .map(str::to_string)
-        .collect()
-}
-
 /// Rows the Up next list shows; the queue itself is unbounded.
 const UP_NEXT_ROWS: usize = 100;
 
@@ -1023,10 +1009,10 @@ impl Backend {
             let Some((yt, runtime)) = restored_client() else {
                 return;
             };
-            match runtime.block_on(yt.get_liked_songs(Some(LIKED_LIMIT))) {
-                Ok(playlist) => {
+            match runtime.block_on(crate::ytmusic::library::liked_video_ids(&yt, LIKED_LIMIT)) {
+                Ok(ids) => {
                     if let Ok(mut s) = slot.lock() {
-                        *s = Some((generation, liked_ids_from_playlist(&playlist)));
+                        *s = Some((generation, ids));
                     }
                 }
                 Err(_) => eprintln!("liked songs load failed"),
@@ -1379,6 +1365,8 @@ impl Backend {
         self.shuffle = !self.shuffle;
         self.queue.set_shuffle(self.shuffle);
         self.shuffle_changed();
+        // Shuffle on pulls unplayed rows from above the current one into Up next.
+        self.refresh_queue_view();
     }
 
     #[qslot]
@@ -1440,7 +1428,7 @@ impl Backend {
             return;
         };
         if self.queue.current().is_none() {
-            self.play_queue(format!("[{row_json}]"), 0);
+            self.play_items(vec![item], 0, String::new());
             return;
         }
         let index = usize::try_from(index).unwrap_or(usize::MAX);
@@ -1925,30 +1913,27 @@ impl Backend {
         }
     }
 
-    /// Play a row from the visible list. That list becomes the queue:
-    /// history = rows before it, upcoming = rows after it. This is what
-    /// makes Next/Previous follow the list the user is looking at instead of
-    /// an inferred radio.
+    /// Play row `index` of the list a model just staged (`model.stageQueue()`
+    /// in QML). That list becomes the queue: history = rows before it,
+    /// upcoming = rows after it, so Next/Previous follow the list the user
+    /// is looking at instead of an inferred radio. A non-empty
+    /// `playlist_id` remembers the playlist so its songs can be removed from
+    /// it while playing.
     #[qslot]
-    fn play_queue(&mut self, rows_json: String, index: i32) {
-        self.play_queue_from(rows_json, index, String::new());
+    fn play_staged(&mut self, index: i32, playlist_id: String) {
+        let items = crate::playback::queue::take_staged();
+        self.play_items(items, index.max(0) as usize, playlist_id);
     }
 
-    /// [`play_queue`](Self::play_queue) from a playlist's rows, remembering
-    /// the playlist so its songs can be removed from it while playing.
-    #[qslot]
-    fn play_queue_from(&mut self, rows_json: String, index: i32, playlist_id: String) {
+    fn play_items(&mut self, items: Vec<QueueItem>, index: usize, playlist_id: String) {
         self.queue_source_playlist = playlist_id;
-        let values: Vec<serde_json::Value> =
-            serde_json::from_str(&rows_json).unwrap_or_default();
-        let items: Vec<QueueItem> = values.iter().filter_map(QueueItem::from_json).collect();
         if items.is_empty() {
             let msg = crate::playback::PlaybackError::NoTrack.to_string();
             self.apply_error_block("", "", &msg);
             self.emit_playback_props();
             return;
         }
-        self.queue.set_from_list(items, index.max(0) as usize);
+        self.queue.set_from_list(items, index);
         let Some(item) = self.queue.current().cloned() else {
             return;
         };
@@ -1969,9 +1954,7 @@ impl Backend {
     fn queue_rows_json(&self) -> String {
         let rows: Vec<serde_json::Value> = self
             .queue
-            .upcoming_list()
-            .iter()
-            .take(UP_NEXT_ROWS)
+            .upcoming_head(UP_NEXT_ROWS)
             .map(crate::playback::queue::Queue::to_json)
             .collect();
         serde_json::to_string(&rows).unwrap_or_default()
@@ -2074,12 +2057,6 @@ impl Backend {
         crate::ytmusic::library::playlist_load_status(token.max(0) as u64)
     }
 
-    /// Playlist rows JSON (empty before a load).
-    #[qslot]
-    fn playlist_rows_json(&self, playlist_id: String) -> String {
-        crate::ytmusic::library::playlist_rows_json(&playlist_id)
-    }
-
     /// Lyrics for `video_id` (see `ytmusic::lyrics`): JSON, or "" while
     /// loading (QML polls). Metadata only.
     #[qslot]
@@ -2119,12 +2096,6 @@ impl Backend {
     #[qslot]
     fn start_playlist_more(&self, playlist_id: String, gate_status: String) -> i32 {
         crate::ytmusic::library::start_playlist_more(&playlist_id, &gate_status) as i32
-    }
-
-    /// Rows from `offset` on, for appending a fetched page.
-    #[qslot]
-    fn playlist_rows_after(&self, playlist_id: String, offset: i32) -> String {
-        crate::ytmusic::library::playlist_rows_after(&playlist_id, offset.max(0) as usize)
     }
 
     /// History rows: local recent plays first, then the account's remote
@@ -2525,7 +2496,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Backend, QueueItem, advance_position, clamp_volume64, format_time, liked_ids_from_playlist,
+        Backend, QueueItem, advance_position, clamp_volume64, format_time,
         progress01, remaining_label,
     };
 
@@ -2580,7 +2551,9 @@ mod tests {
         assert_eq!(r.playback_state, "paused");
         assert!(r.shuffle && !r.is_playing);
         assert_eq!(r.resume_at, Some(("b".to_string(), 95)));
-        assert_eq!(r.queue.position(), 2, "history kept");
+        // A restart clears the shuffle memory, so with shuffle on the row
+        // above the current one is back in the pool.
+        assert_eq!((r.queue.position(), r.queue.len()), (1, 3));
 
         b.resume_position = false;
         assert_eq!(b.playback_session_json().unwrap()["position"], 0);
@@ -2611,11 +2584,7 @@ mod tests {
 
     #[test]
     fn liked_load_seeds_ids_and_keeps_early_toggles() {
-        let playlist = serde_json::json!({
-            "tracks": [{"videoId": "a"}, {"videoId": "b"}, {"title": "no id"}]
-        });
-        let ids = liked_ids_from_playlist(playlist.as_object().unwrap());
-        assert_eq!(ids.len(), 2);
+        let ids: std::collections::HashSet<String> = ["a", "b"].map(String::from).into();
 
         let mut b = Backend::default();
         b.liked_gen = 1;

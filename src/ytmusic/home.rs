@@ -103,8 +103,64 @@ fn fetch_home_shelves(gate_status: &str) -> Result<Vec<serde_json::Value>, Strin
     super::check_gate(&gate).map_err(fetch_error_message)?;
     let (yt, _gate) = live_client(gate_status)?;
     let rt = live_runtime()?;
-    rt.block_on(yt.get_home(HOME_LIMIT))
+    rt.block_on(fetch_shelves(&yt, HOME_LIMIT))
         .map_err(|_| fetch_error_message(FetchError::Transport))
+}
+
+/// Where a home response keeps its section list: the first page, then the
+/// continuation pages.
+const FIRST_PAGE: &str =
+    "/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer";
+const NEXT_PAGE: &str = "/continuationContents/sectionListContinuation";
+
+/// Same rows as `YTMusic::get_home`, which copies every page several times
+/// while paging (25 MB at once for a 0.4 MB result). Here one page is in
+/// memory at a time, since the allocator keeps whatever the peak needed.
+async fn fetch_shelves(
+    yt: &ytmusicapi::YTMusic,
+    limit: usize,
+) -> ytmusicapi::Result<Vec<serde_json::Value>> {
+    let request = |key: &str, value: String| {
+        let mut body = serde_json::Map::new();
+        body.insert(key.to_string(), value.into());
+        yt.debug_send_request("browse", body)
+    };
+    let page = request("browseId", "FEmusic_home".to_string()).await?;
+    let Some((rows, mut next)) = take_page(page, FIRST_PAGE) else {
+        return Err(ytmusicapi::Error::Navigation("home has no section list".into()));
+    };
+    let mut shelves = ytmusicapi::parsers::browsing::parse_mixed_content(&rows);
+    drop(rows);
+    while let Some(token) = next.take().filter(|_| shelves.len() < limit) {
+        let page = request("continuation", token).await?;
+        let Some((rows, after)) = take_page(page, NEXT_PAGE) else {
+            break;
+        };
+        let more = ytmusicapi::parsers::browsing::parse_mixed_content(&rows);
+        if more.is_empty() {
+            break;
+        }
+        shelves.extend(more);
+        next = after;
+    }
+    Ok(shelves)
+}
+
+/// Move the rows of the section list at `path` out of `page`, with the token
+/// of the page after it, if any.
+fn take_page(
+    mut page: serde_json::Value,
+    path: &str,
+) -> Option<(Vec<serde_json::Value>, Option<String>)> {
+    let list = page.pointer_mut(path)?;
+    let next = list
+        .pointer("/continuations/0/nextContinuationData/continuation")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    match list.get_mut("contents").map(serde_json::Value::take) {
+        Some(serde_json::Value::Array(rows)) => Some((rows, next)),
+        _ => Some((Vec::new(), next)),
+    }
 }
 
 /// Start a background home fetch; returns a generation token for polling.
@@ -254,6 +310,21 @@ pub fn live_home_artists(gate_status: &str) -> Result<(Vec<Artist>, String), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn take_page_moves_rows_and_finds_the_next_page() {
+        let list = serde_json::json!({
+            "contents": [{"a": 1}, {"b": 2}],
+            "continuations": [{"nextContinuationData": {"continuation": "tok"}}],
+        });
+        let next = serde_json::json!({"continuationContents": {"sectionListContinuation": list}});
+        let (rows, token) = take_page(next.clone(), NEXT_PAGE).expect("has a list");
+        assert_eq!((rows.len(), token.as_deref()), (2, Some("tok")));
+        assert!(take_page(next, FIRST_PAGE).is_none());
+        let first = serde_json::json!({"contents": {"singleColumnBrowseResultsRenderer": {"tabs": [
+            {"tabRenderer": {"content": {"sectionListRenderer": {"contents": [1]}}}}]}}});
+        assert_eq!(take_page(first, FIRST_PAGE), Some((vec![1.into()], None)));
+    }
     use crate::premium_gate::PremiumGate;
     use crate::models::{albums_from_search, artists_from_search, tracks_from_search};
     use crate::premium_gate::{Playability, PremiumSignals};

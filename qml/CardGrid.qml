@@ -70,19 +70,23 @@ ColumnLayout {
                         Layout.preferredHeight: 56
                         radius: grid.round ? 28 : 14
                         color: card.tones[card.index % 3][0]
-                        Blob {
+                        // Placeholder shape only until the art arrives (then freed).
+                        Loader {
                             anchors.centerIn: parent
-                            width: 40; height: 40
-                            visible: !thumb.ready
-                            lobes: [4, 6, 8][card.index % 3]
-                            amp: [9, 5, 5][card.index % 3]
-                            base: [40, 43, 44][card.index % 3]
-                            fillColor: card.tones[card.index % 3][1]
+                            active: !thumb.ready
+                            sourceComponent: Blob {
+                                width: 40; height: 40
+                                lobes: [4, 6, 8][card.index % 3]
+                                amp: [9, 5, 5][card.index % 3]
+                                base: [40, 43, 44][card.index % 3]
+                                fillColor: card.tones[card.index % 3][1]
+                            }
                         }
                         RoundImage {
                             id: thumb
                             anchors.fill: parent
                             radius: parent.radius
+                            sourceSize: Qt.size(112, 112)
                             source: card.model.thumbnail_url
                         }
                     }

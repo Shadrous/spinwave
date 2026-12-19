@@ -451,6 +451,81 @@ fn fetch_playlist_page(playlist_id: &str, token: Option<&str>, gate_status: &str
     Ok(page_from_items(&items))
 }
 
+/// Video id of one raw playlist row (`musicResponsiveListItemRenderer`):
+/// the play button's, else the row's own playlist data.
+fn raw_row_video_id(item: &serde_json::Value) -> Option<&str> {
+    let row = item.get("musicResponsiveListItemRenderer")?;
+    row.pointer(
+        "/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer\
+         /playNavigationEndpoint/watchEndpoint/videoId",
+    )
+    .or_else(|| row.pointer("/playlistItemData/videoId"))
+    .and_then(|v| v.as_str())
+}
+
+/// Video ids of the account's Liked Music, newest first, up to about
+/// `limit`. Walks the raw `browse` pages and keeps only the ids, so a
+/// 5,000-song list never exists as parsed track records: the library's
+/// `get_liked_songs` builds and deep-copies those (~80 MB at launch) just
+/// for us to throw everything but the ids away.
+pub async fn liked_video_ids(
+    yt: &ytmusicapi::YTMusic,
+    limit: usize,
+) -> Result<std::collections::HashSet<String>, ()> {
+    use ytmusicapi::continuations::get_continuation_token;
+    let mut ids = std::collections::HashSet::new();
+    let body = serde_json::json!({ "browseId": "VLLM" });
+    let first = yt
+        .debug_send_request("browse", body.as_object().cloned().unwrap_or_default())
+        .await
+        .map_err(|_| ())?;
+    let Some(items) = first_page_items(&first) else {
+        // Unexpected shape: the library's full walk, ids kept.
+        let playlist = yt.get_liked_songs(Some(limit)).await.map_err(|_| ())?;
+        let tracks = playlist.get("tracks").and_then(|t| t.as_array());
+        ids.extend(
+            tracks
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.get("videoId")?.as_str())
+                .map(str::to_string),
+        );
+        return Ok(ids);
+    };
+    ids.extend(
+        items
+            .iter()
+            .filter_map(raw_row_video_id)
+            .map(str::to_string),
+    );
+    let mut token = get_continuation_token(items);
+    drop(first);
+    while let Some(next) = token.take() {
+        if ids.len() >= limit {
+            break;
+        }
+        let body = serde_json::json!({ "continuation": next });
+        let page = yt
+            .debug_send_request("browse", body.as_object().cloned().unwrap_or_default())
+            .await
+            .map_err(|_| ())?;
+        let Some(items) = page
+            .pointer("/onResponseReceivedActions/0/appendContinuationItemsAction/continuationItems")
+            .and_then(|v| v.as_array())
+        else {
+            break;
+        };
+        ids.extend(
+            items
+                .iter()
+                .filter_map(raw_row_video_id)
+                .map(str::to_string),
+        );
+        token = get_continuation_token(items);
+    }
+    Ok(ids)
+}
+
 /// Start a background playlist-detail fetch.
 pub fn start_playlist_load(playlist_id: &str, gate_status: &str) -> u64 {
     let token = DETAIL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -585,37 +660,45 @@ pub fn start_playlist_more(playlist_id: &str, gate_status: &str) -> u64 {
     token
 }
 
-/// Rows from `offset` on (what a page append adds to the view).
-pub fn playlist_rows_after(playlist_id: &str, offset: usize) -> String {
-    let rows = detail_cache()
+/// Cached rows of `playlist_id` from `offset` on, as model rows (empty
+/// before a load or for another playlist). Converted straight from the
+/// cache, so a big playlist never round-trips through a JSON string.
+pub fn playlist_tracks(playlist_id: &str, offset: usize) -> Vec<Track> {
+    detail_cache()
         .lock()
         .ok()
         .and_then(|cache| {
             cache
                 .as_ref()
                 .filter(|e| e.playlist_id == playlist_id)
-                .map(|e| e.rows.iter().skip(offset).cloned().collect::<Vec<_>>())
+                .map(|e| {
+                    e.rows
+                        .iter()
+                        .skip(offset)
+                        .map(Track::from_json)
+                        .filter(Track::is_renderable)
+                        .collect()
+                })
         })
-        .unwrap_or_default();
-    serde_json::to_string(&rows).unwrap_or_default()
-}
-
-pub fn playlist_rows_json(playlist_id: &str) -> String {
-    let cached = detail_cache()
-        .lock()
-        .ok()
-        .and_then(|cache| {
-            cache.as_ref().and_then(|entry| {
-                (entry.playlist_id == playlist_id).then(|| entry.rows.clone())
-            })
-        })
-        .unwrap_or_default();
-    serde_json::to_string(&cached).unwrap_or_default()
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_rows_yield_their_video_ids() {
+        let play = serde_json::json!({"musicResponsiveListItemRenderer": {"overlay": {
+            "musicItemThumbnailOverlayRenderer": {"content": {"musicPlayButtonRenderer": {
+                "playNavigationEndpoint": {"watchEndpoint": {"videoId": "a"}}}}}}}});
+        let data = serde_json::json!({"musicResponsiveListItemRenderer": {
+            "playlistItemData": {"videoId": "b"}}});
+        let cont = serde_json::json!({"continuationItemRenderer": {}});
+        let rows = [play, data, cont];
+        let ids: Vec<_> = rows.iter().filter_map(raw_row_video_id).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
 
     #[test]
     fn first_page_items_follow_the_shelf_path() {

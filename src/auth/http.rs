@@ -593,34 +593,27 @@ async fn fetch_front_page_html(
     tokio::time::timeout(FRONT_PAGE_TIMEOUT, fetch).await.ok()?
 }
 
-/// One fetched front page with its source URL (see [`FRONT_PAGE_URLS`]).
-/// The gate needs the URL alongside the JSON to report per-page auth
-/// (`front_auth: music=… youtube=…`) and per-page icon values — a bare
-/// `Vec<Value>` loses which page is which.
-#[derive(Debug, Clone)]
-pub struct FrontPageFetch {
-    /// Source front-page URL (one of [`FRONT_PAGE_URLS`]).
-    pub url: &'static str,
-    /// Extracted `ytInitialData` JSON for that URL.
-    pub data: serde_json::Value,
-}
-
 /// Fetch the authed web front-page initial data per URL (see
 /// [`fetch_front_page_initial_data`]): same transport, but each leg carries
 /// its OWN per-URL SAPISIDHASH + `Origin` (see [`front_page_auth_for_url`]).
-/// Gated on `is_authenticated` (`[]` when logged out, zero I/O). Entries
-/// keep [`FRONT_PAGE_URLS`] order; a failed leg is simply absent
+/// Gated on `is_authenticated` (no calls when logged out, zero I/O).
+/// `on_page` gets each page's URL (the gate reports per-page evidence) and
+/// JSON in [`FRONT_PAGE_URLS`] order, one at a time so the parsed pages,
+/// several MB each, never pile up; a failed leg is simply skipped
 /// (fail-closed upstream). Page JSON values are dropped after the topbar
 /// walk except the logo fields the parser reads.
-pub async fn fetch_front_page_initial_data_by_url(yt: &YTMusic) -> Vec<FrontPageFetch> {
+pub async fn fetch_front_page_initial_data_by_url(
+    yt: &YTMusic,
+    mut on_page: impl FnMut(&'static str, serde_json::Value),
+) {
     if !yt.is_authenticated() {
-        return Vec::new();
+        return;
     }
     if front_page_cookie().is_none() {
-        return Vec::new();
+        return;
     }
     let Ok(client) = build_innertube_client() else {
-        return Vec::new();
+        return;
     };
     // Precompute per-URL credentials, then fetch both legs concurrently so
     // two slow front pages cannot stack past the gate's PROBE_TIMEOUT.
@@ -644,15 +637,13 @@ pub async fn fetch_front_page_initial_data_by_url(yt: &YTMusic) -> Vec<FrontPage
             }
         },
     );
-    let mut out = Vec::new();
     for (url, html) in [FRONT_PAGE_URLS[0], FRONT_PAGE_URLS[1]].into_iter().zip([music, youtube]) {
         if let Some(html) = html {
             if let Some(data) = extract_yt_initial_data(&html) {
-                out.push(FrontPageFetch { url, data });
+                on_page(url, data);
             }
         }
     }
-    out
 }
 
 #[cfg(test)]

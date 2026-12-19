@@ -35,7 +35,8 @@ ScrollView {
         poll.restart()
     }
     function play(index) {
-        Backend.playQueue(tracks.rowsJson(), index)
+        tracks.stageQueue()
+        Backend.playStaged(index, "")
         if (page.isAlbum)
             Backend.rememberCollection("album", page.info.id || Backend.pageId, page.info.title || "",
                 page.info.artist || "", page.info.thumbnail_url || "")
@@ -102,6 +103,7 @@ ScrollView {
                 RoundImage {
                     anchors.fill: parent
                     radius: parent.radius
+                    sourceSize: Qt.size(320, 320)
                     source: page.info.thumbnail_url || ""
                 }
             }

@@ -326,7 +326,9 @@ Rectangle {
                     clip: true
                     Shape {
                         id: wave
-                        width: 2400; height: 20
+                        // One wavelength wider than the lane (it scrolls by 24px): the
+                        // MSAA layer below is sized to this, not to the whole path.
+                        width: Math.min(2400, lane.width + 24); height: 20
                         // CurveRenderer ignores the parent clip; geometry + MSAA doesn't.
                         layer.enabled: true
                         layer.samples: 4

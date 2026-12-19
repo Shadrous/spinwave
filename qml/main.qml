@@ -3,11 +3,12 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import spinwave
 
-// Shell: 80px nav rail | 360px art pane | content column (search, the
-// persistent Home/Library views + the queue panel, docked player).
-// Navigation + dialog open/close only; data and theme live in Rust. Home and
-// Library stay alive across navigation, so each keeps its models, scroll
-// and cached rows. Narrow windows drop the art pane first, then let the
+// Shell: 80px nav rail | 360px art pane (only while a song is loaded) |
+// content column (search, the Home/Library/page/Settings views + the queue
+// panel, docked player). Navigation + dialog open/close only; data and theme
+// live in Rust. A view survives 30s after you leave it (keeping its scroll),
+// then is freed and rebuilt from Rust's caches on the next visit. Narrow
+// windows drop the art pane first, then let the
 // queue panel take the whole content area; the minimum size keeps the
 // essentials (nav, search, transport, queue).
 ApplicationWindow {
@@ -31,7 +32,8 @@ ApplicationWindow {
     // Lyrics replace the cover art pane (mic button on the player).
     property bool lyricsOn: false
     // The art pane needs room beside the content; narrower windows drop it.
-    readonly property bool coverShown: width >= 1180
+    // It only appears once a song is loaded.
+    readonly property bool coverShown: width >= 1180 && Backend.videoId.length > 0
     // Queue side panel (player bar's queue button).
     property bool queueOpen: false
 
@@ -139,7 +141,8 @@ ApplicationWindow {
         function onPageChanged() {
             if (Backend.pageKind === "playlist") {
                 contentHost.view = 1
-                libraryView.openPlaylist(Backend.pageId, Backend.pageTitle, "")
+                libraryHost.active = true
+                libraryHost.item.openPlaylist(Backend.pageId, Backend.pageTitle, "")
                 return
             }
             if (contentHost.view !== 4) contentHost.previousView = contentHost.view
@@ -208,11 +211,21 @@ ApplicationWindow {
             }
         }
 
+        // Pops in beside the rail when a song starts, out when playback ends.
         CoverPanel {
-            visible: root.coverShown
-            Layout.preferredWidth: 360
+            visible: Layout.preferredWidth > 0
+            Layout.preferredWidth: root.coverShown ? 360 : 0
             Layout.fillHeight: true
+            opacity: root.coverShown ? 1 : 0
             lyricsOn: root.lyricsOn && root.coverShown
+            Behavior on Layout.preferredWidth {
+                enabled: !Backend.lowPerformance
+                NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
+            }
+            Behavior on opacity {
+                enabled: !Backend.lowPerformance
+                NumberAnimation { duration: 200 }
+            }
         }
 
         ColumnLayout {
@@ -331,30 +344,34 @@ ApplicationWindow {
                     property int view: 0
                     property int previousView: 0
 
-                    HeroGrid {
-                        id: home
+                    // Each view is built when first shown and freed 30s after
+                    // it's left; it then rebuilds from Rust's caches.
+                    ParkedView {
                         anchors.fill: parent
-                        visible: contentHost.view === 0
+                        shown: contentHost.view === 0
+                        sourceComponent: HeroGrid {}
                     }
-                    PageView {
+                    ParkedView {
                         anchors.fill: parent
-                        visible: contentHost.view === 4
-                        onBack: contentHost.view = contentHost.previousView
+                        shown: contentHost.view === 4
+                        sourceComponent: PageView {
+                            onBack: contentHost.view = contentHost.previousView
+                        }
                     }
-                    LibraryView {
-                        id: libraryView
+                    ParkedView {
+                        id: libraryHost
                         anchors.fill: parent
-                        visible: contentHost.view === 1 || contentHost.view === 2
-                        section: contentHost.view === 2 ? "history" : "library"
-                        activated: visible
-                        onOpenLogin: browserLoginDialog.open()
-                        onOpenUpgrade: upgradeDialog.open()
+                        shown: contentHost.view === 1 || contentHost.view === 2
+                        sourceComponent: LibraryView {
+                            section: contentHost.view === 2 ? "history" : "library"
+                            activated: visible
+                            onOpenLogin: browserLoginDialog.open()
+                            onOpenUpgrade: upgradeDialog.open()
+                        }
                     }
-                    Loader {
+                    ParkedView {
                         anchors.fill: parent
-                        visible: contentHost.view === 3
-                        active: false
-                        onVisibleChanged: if (visible) active = true
+                        shown: contentHost.view === 3
                         sourceComponent: SettingsView {
                             onOpenBrowserLogin: browserLoginDialog.open()
                             onOpenCookieLogin: cookieLogin.open()

@@ -189,7 +189,7 @@ Item {
             playlistPoll.stop()
             library.loadingMore = false
             if (state === "ready") {
-                detail.appendJson(Backend.playlistRowsAfter(library.selectedPlaylistId, detail.rowCount()))
+                detail.appendPlaylist(library.selectedPlaylistId)
                 Qt.callLater(library.maybeLoadMore)
             } else {
                 library.statusText = state.indexOf("error:") === 0 ? state.substring(6) : qsTr("Couldn't load more of this playlist.")
@@ -200,7 +200,7 @@ Item {
         if (state !== "cached") playlistPoll.stop()
         library.loading = false
         if (state === "ready" || state === "cached") {
-            detail.loadJson(Backend.playlistRowsJson(library.selectedPlaylistId))
+            detail.loadPlaylist(library.selectedPlaylistId)
             library.statusText = ""
             Qt.callLater(library.maybeLoadMore) // a short first page may not fill the view
         } else {
@@ -224,11 +224,11 @@ Item {
     // the playing song can be removed from it.
     // shortcut: Play/Shuffle queue the pages loaded so far, not the whole playlist; fetch the rest first if users ask.
     function playRows(index) {
-        var rows = rowsView.model.rowsJson()
-        Backend.playQueueFrom(rows, index, library.inDetail ? library.selectedPlaylistId : "")
+        rowsView.model.stageQueue()
+        Backend.playStaged(index, library.inDetail ? library.selectedPlaylistId : "")
         if (library.inDetail)
             Backend.rememberCollection("playlist", library.selectedPlaylistId, library.selectedPlaylistTitle, "",
-                library.selectedPlaylistThumb || (JSON.parse(rows)[0] || {}).thumbnail_url || "")
+                library.selectedPlaylistThumb || rowsView.model.thumbnailAt(0))
     }
 
     Timer { id: libraryPoll; interval: 100; repeat: true; onTriggered: library.pollLibrary() }
@@ -238,7 +238,7 @@ Item {
         target: Backend
         function onGateStatusChanged() { library.scheduleLibrary() }
         function onPlaylistRowsChanged() {
-            if (library.inDetail) detail.loadJson(Backend.playlistRowsJson(library.selectedPlaylistId))
+            if (library.inDetail) detail.loadPlaylist(library.selectedPlaylistId)
         }
     }
     // Local plays change while away, so refresh history on every visit.
@@ -247,6 +247,8 @@ Item {
         library.loadRecents()
     }
     onActivatedChanged: if (activated) scheduleLibrary()
+    // Built already shown (ParkedView): no false -> true change to catch.
+    Component.onCompleted: if (activated) scheduleLibrary()
 
     // Signed-out / blocked empty state.
     ColumnLayout {

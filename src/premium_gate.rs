@@ -1511,223 +1511,187 @@ async fn probe_signals(
     if !yt.is_authenticated() {
         return (PremiumSignals::logged_out(), Vec::new());
     }
+    let dump = shape_dump_enabled();
+    // Each response is read and dropped before the next one is fetched: parsed
+    // they take several MB apiece, and the allocator keeps the pages of
+    // whatever peak they reach together for the rest of the run.
     let probe = async {
-        // 1. browse FEmusic_home (raw JSON so the badge stays visible).
-        let home = yt
-            .debug_send_request(
-                "browse",
-                serde_json::json!({ "browseId": HOME_BROWSE_ID })
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            )
-            .await;
+        let null = serde_json::Value::Null;
+        let browse = |id: &str| {
+            serde_json::json!({ "browseId": id }).as_object().cloned().unwrap_or_default()
+        };
+        // 1. browse FEmusic_home (raw JSON so the badge stays visible),
         // 2. browse FEmusic_explore (raw JSON so the Top Songs VLPL header
-        // stays visible for the behavioral signal + shape-dump).
-        let explore = yt
-            .debug_send_request(
-                "browse",
-                serde_json::json!({ "browseId": EXPLORE_BROWSE_ID })
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            )
-            .await;
-        // 3. account menu (raw JSON so Premium item labels stay visible for
-        // the deep label search; failure stays fail-closed and never blocks
-        // the other legs).
+        // stays visible for the behavioral signal + shape-dump) and
+        // 3. the account menu (raw JSON so Premium item labels stay visible
+        // for the deep label search; failure stays fail-closed and never
+        // blocks the other legs). The label walks share one budget across
+        // these three, so they are held together.
+        let home = yt.debug_send_request("browse", browse(HOME_BROWSE_ID)).await;
+        let explore = yt.debug_send_request("browse", browse(EXPLORE_BROWSE_ID)).await;
         let account = yt
             .debug_send_request(ACCOUNT_MENU_ENDPOINT, serde_json::Map::new())
             .await;
+        let (home_ok, premium_badge, mut topbar_premium) = match &home {
+            Ok(json) => {
+                // Deep label leg (home + explore + account menu, strict
+                // `label`-only): a Premium-naming hit folds into the badge leg
+                // so `evaluate` counts it exactly like a badge hit.
+                let label_hit = parse_premium_label(
+                    json,
+                    explore.as_ref().unwrap_or(&null),
+                    account.as_ref().ok(),
+                );
+                let folded = match (parse_premium_badge(json), label_hit) {
+                    (Some(true), _) | (_, Some(true)) => Some(true),
+                    (b, _) => b,
+                };
+                // Topbar-logo leg (primary): this response carries the same
+                // `topbar` object the web front page embeds as
+                // `ytInitialData`, so it is checked first; the front pages
+                // below are OR-folded in.
+                (true, folded, parse_topbar_premium(json))
+            }
+            Err(_) => (false, None, None),
+        };
+        let explore_top_songs = explore.as_ref().ok().and_then(parse_explore_top_songs);
+        // Evidence: bounded, denylist-filtered label hits across the available
+        // raw responses (failed legs contribute nothing).
+        let label_hits = collect_label_hits(
+            home.as_ref().unwrap_or(&null),
+            explore.as_ref().unwrap_or(&null),
+            account.as_ref().ok(),
+        );
+        // Evidence path: env-gated skeletons (secret-safe by construction in
+        // `dump_shape`; never raw values) plus the filtered label list.
+        if dump {
+            for (name, json) in [("home", &home), ("explore", &explore), ("account", &account)] {
+                if let Ok(json) = json {
+                    eprintln!("shape {name}: {}", dump_shape(json));
+                }
+            }
+            eprintln!("label_hits: {label_hits:?}");
+        }
+        drop((explore, account));
+        // Only the topbar-shape line below still needs it.
+        let dump_home = if dump { home.ok() } else { None };
+
         // 4. RAW player response for the probe track (UNFILTERED — see
         // `crate::auth::http::raw_player_response`): the SAME transport as
         // `get_song` without its 5-key strip, so ad-marker absence is sound.
         // `get_song` output must NEVER feed `ads_absent` (vacuous — its
         // strip removes the very keys the check looks for). Playability is
         // read from the same raw response (`playabilityStatus` survives in
-        // both forms). `streamingData` is dropped unread with the value.
+        // both forms), and the capability leg reads its audio ladder
+        // (`itag`/`bitrate` numbers); `streamingData` URLs stay unread.
         let player = crate::auth::http::raw_player_response(yt, probe_video_id).await;
+        let playability = player.as_ref().map_or(Playability::Unknown, parse_playability);
+        let ads_absent = player.as_ref().and_then(parse_player_ads_absent);
+        let hires_audio = player.as_ref().and_then(parse_hires_audio);
+        if dump {
+            // Player ad-marker evidence: key NAMES only, never values (see
+            // `collect_player_ad_keys` — the output is a subset of PLAYER_AD_KEYS).
+            // Demoted evidence-only: shown here, never gated (until poToken).
+            match &player {
+                Some(json) => eprintln!("ads: {:?}", collect_player_ad_keys(json)),
+                None => eprintln!("ads: unknown"),
+            }
+            eprintln!("{}", render_audio_line(player.as_ref()));
+        }
+        drop(player);
+
         // 5. Authed web front-page initial data for the topbar-logo leg
         // (same session cookies + fresh PER-URL SAPISIDHASH transport family
         // as the raw probe — see
         // `crate::auth::http::fetch_front_page_initial_data_by_url`; each
         // URL hashes its OWN origin, gated on `is_authenticated` inside,
-        // `[]` when logged out or on ANY fetch/parse failure — the
-        // browse-topbar read below still stands on its own).
-        let topbar_pages = crate::auth::http::fetch_front_page_initial_data_by_url(yt).await;
-        // 6. Alternate-client player experiment (evidence ONLY, never gates —
-        // see `crate::auth::http::alt_client_player_response`): the same
-        // probe track under the vendored mobile client context. `None` on
-        // ANY failure (recorded as `altclient: ... unknown`).
-        let alt_player =
-            crate::auth::http::alt_client_player_response(yt, probe_video_id).await;
-        (home, explore, account, player, topbar_pages, alt_player)
-    };
-    let (home, explore, account, player, topbar_pages, alt_player) =
-        match tokio::time::timeout(PROBE_TIMEOUT, probe).await
-    {
-        Ok(sex) => sex,
-        Err(_) => {
-            return (
-                PremiumSignals {
-                    logged_in: true,
-                    home_ok: false,
-                    premium_badge: None,
-                    explore_top_songs: None,
-                    ads_absent: None,
-                    topbar_premium: None,
-                    hires_audio: None,
-                    playability: Playability::Unknown,
-                },
-                Vec::new(),
+        // nothing when logged out or on ANY fetch/parse failure — the
+        // browse-topbar read above still stands on its own). `Some(true)`
+        // wins — any leg seeing the Premium logo carries Premium. Pages fold
+        // GATED (see `parse_topbar_premium_if_authed`): a page not proven
+        // logged in contributes NOTHING (never `Some(false)`), so a
+        // logged-out `YOUTUBE_LOGO` fetch reads unknown, never fail.
+        let (mut music, mut youtube) = ((false, None), (false, None));
+        let mut dump_pages = Vec::new();
+        crate::auth::http::fetch_front_page_initial_data_by_url(yt, |url, page| {
+            topbar_premium = or_premium(topbar_premium, parse_topbar_premium_if_authed(&page));
+            if dump {
+                let seen = (parse_front_page_authed(&page), topbar_icon_type(&page));
+                if url.contains("music.youtube.com") {
+                    music = seen;
+                } else {
+                    youtube = seen;
+                }
+                dump_pages.push(page);
+            }
+        })
+        .await;
+        if dump {
+            // Topbar-logo leg state (primary): which shape the probe saw.
+            eprintln!(
+                "topbar: {}",
+                match topbar_premium {
+                    Some(true) => "pass",
+                    Some(false) => "fail",
+                    None => "unknown",
+                }
+            );
+            // Per-fetch auth proof + per-page corrected icon values (topbar lane:
+            // a verdict from a logged-out fetch must read unknown, never fail).
+            eprintln!("{}", render_front_auth_line(music.0, youtube.0));
+            eprintln!(
+                "{}",
+                render_front_icons_line(music.1.as_deref(), youtube.1.as_deref())
+            );
+            eprintln!(
+                "{}",
+                dump_topbar_shape(dump_home.as_ref().unwrap_or(&null), &dump_pages)
+            );
+            // 6. Alternate-client player experiment (evidence ONLY, never
+            // gates, so it is only fetched for the dump — see
+            // `crate::auth::http::alt_client_player_response`): the same
+            // probe track under the vendored mobile client context. `None` on
+            // ANY failure (recorded as `altclient: ... unknown`).
+            let alt_player =
+                crate::auth::http::alt_client_player_response(yt, probe_video_id).await;
+            eprintln!(
+                "{}",
+                render_altclient_line(
+                    crate::auth::http::ALT_CLIENT_NAME,
+                    crate::auth::http::ALT_CLIENT_VERSION,
+                    alt_player.as_ref(),
+                )
             );
         }
+        (
+            PremiumSignals {
+                logged_in: true,
+                home_ok,
+                premium_badge,
+                explore_top_songs,
+                ads_absent,
+                topbar_premium,
+                hires_audio,
+                playability,
+            },
+            label_hits,
+        )
     };
-    let badge_from_home = match &home {
-        Ok(json) => parse_premium_badge(json),
-        Err(_) => None,
-    };
-    let null = serde_json::Value::Null;
-    let (home_ok, premium_badge) = match &home {
-        Ok(json) => {
-            // Deep label leg (home + explore + account menu, strict
-            // `label`-only): a Premium-naming hit folds into the badge leg
-            // so `evaluate` counts it exactly like a badge hit.
-            let explore_ref: &serde_json::Value = explore.as_ref().unwrap_or(&null);
-            let account_ref: Option<&serde_json::Value> = account.as_ref().ok();
-            let label_hit = parse_premium_label(json, explore_ref, account_ref);
-            let folded = match (badge_from_home, label_hit) {
-                (Some(true), _) | (_, Some(true)) => Some(true),
-                (b, _) => b,
-            };
-            (true, folded)
-        }
-        Err(_) => (false, None),
-    };
-    let explore_top_songs = match &explore {
-        Ok(json) => parse_explore_top_songs(json),
-        Err(_) => None,
-    };
-    // Topbar-logo leg (primary): the authed InnerTube `browse FEmusic_home`
-    // response carries the same `topbar` object the web front page embeds as
-    // `ytInitialData`, so it is checked first (zero extra round-trips, same
-    // transport as the raw probe); each fetched front page is OR-folded in
-    // (`Some(true)` wins — any leg seeing the Premium logo carries Premium).
-    // Front pages fold GATED (see `parse_topbar_premium_if_authed`): a page
-    // not proven logged in contributes NOTHING (never `Some(false)`), so a
-    // logged-out `YOUTUBE_LOGO` fetch reads unknown, never fail.
-    let mut topbar_premium = match &home {
-        Ok(json) => parse_topbar_premium(json),
-        Err(_) => None,
-    };
-    let mut music_authed = false;
-    let mut youtube_authed = false;
-    let mut music_icon: Option<String> = None;
-    let mut youtube_icon: Option<String> = None;
-    for page in &topbar_pages {
-        let authed = parse_front_page_authed(&page.data);
-        let icon = topbar_icon_type(&page.data);
-        if page.url.contains("music.youtube.com") {
-            music_authed = authed;
-            music_icon = icon;
-        } else {
-            youtube_authed = authed;
-            youtube_icon = icon;
-        }
-        topbar_premium = or_premium(topbar_premium, parse_topbar_premium_if_authed(&page.data));
-    }
-    let topbar_page_values: Vec<serde_json::Value> =
-        topbar_pages.iter().map(|page| page.data.clone()).collect();
-    // Evidence: bounded, denylist-filtered label hits across the available
-    // raw responses (failed legs contribute nothing).
-    let label_hits = collect_label_hits(
-        home.as_ref().unwrap_or(&null),
-        explore.as_ref().unwrap_or(&null),
-        account.as_ref().ok(),
-    );
-    // Evidence path: env-gated skeletons (secret-safe by construction in
-    // `dump_shape`; never raw values) plus the filtered label list.
-    if shape_dump_enabled() {
-        if let Ok(json) = &home {
-            eprintln!("shape home: {}", dump_shape(json));
-        }
-        if let Ok(json) = &explore {
-            eprintln!("shape explore: {}", dump_shape(json));
-        }
-        if let Ok(json) = &account {
-            eprintln!("shape account: {}", dump_shape(json));
-        }
-        // Player ad-marker evidence: key NAMES only, never values (see
-        // `collect_player_ad_keys` — the output is a subset of PLAYER_AD_KEYS).
-        // Demoted evidence-only: shown here, never gated (until poToken).
-        match &player {
-            Some(json) => eprintln!("ads: {:?}", collect_player_ad_keys(json)),
-            None => eprintln!("ads: unknown"),
-        }
-        // Topbar-logo leg state (primary): which shape the probe saw.
-        eprintln!(
-            "topbar: {}",
-            match topbar_premium {
-                Some(true) => "pass",
-                Some(false) => "fail",
-                None => "unknown",
-            }
-        );
-        // Per-fetch auth proof + per-page corrected icon values (topbar lane:
-        // a verdict from a logged-out fetch must read unknown, never fail).
-        eprintln!("{}", render_front_auth_line(music_authed, youtube_authed));
-        eprintln!(
-            "{}",
-            render_front_icons_line(music_icon.as_deref(), youtube_icon.as_deref())
-        );
-        // Capability evidence: audio itags/bitrates (numbers only — see
-        // `collect_audio_formats`) plus the topbar-subtree skeleton (same
-        // denylist as `label_hits` — see `dump_topbar_shape`) plus the
-        // alternate-client comparison (see `render_altclient_line`).
-        eprintln!("{}", render_audio_line(player.as_ref()));
-        eprintln!(
-            "{}",
-            render_altclient_line(
-                crate::auth::http::ALT_CLIENT_NAME,
-                crate::auth::http::ALT_CLIENT_VERSION,
-                alt_player.as_ref(),
-            )
-        );
-        eprintln!(
-            "{}",
-            dump_topbar_shape(home.as_ref().unwrap_or(&null), &topbar_page_values)
-        );
-        eprintln!("label_hits: {label_hits:?}");
-    }
-    // The alt response is dropped here unread (evidence printed above only).
-    let playability = match &player {
-        // `player` (incl. streamingData) is dropped at end of scope unread.
-        Some(json) => parse_playability(json),
-        None => Playability::Unknown,
-    };
-    let ads_absent = match &player {
-        Some(json) => parse_player_ads_absent(json),
-        None => None,
-    };
-    // Capability leg: same raw HIGH-quality response, audio ladder only
-    // (`itag`/`bitrate` numbers — `streamingData` URLs stay unread).
-    let hires_audio = match &player {
-        Some(json) => parse_hires_audio(json),
-        None => None,
-    };
-    (
-        PremiumSignals {
-            logged_in: true,
-            home_ok,
-            premium_badge,
-            explore_top_songs,
-            ads_absent,
-            topbar_premium,
-            hires_audio,
-            playability,
-        },
-        label_hits,
-    )
+    tokio::time::timeout(PROBE_TIMEOUT, probe).await.unwrap_or_else(|_| {
+        (
+            PremiumSignals {
+                logged_in: true,
+                home_ok: false,
+                premium_badge: None,
+                explore_top_songs: None,
+                ads_absent: None,
+                topbar_premium: None,
+                hires_audio: None,
+                playability: Playability::Unknown,
+            },
+            Vec::new(),
+        )
+    })
 }
 
 /// Plain dev-probe report: gate outcome + which signals passed/failed.
