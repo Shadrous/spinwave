@@ -36,9 +36,10 @@ pub struct NowPlaying<'a> {
 
 impl Media {
     /// Register with the OS; `None` when unavailable (no session bus, or on
-    /// Windows no shown window yet: the caller retries).
+    /// Windows no shown window yet: the caller retries). `on_event` runs on
+    /// the OS's thread after each event is queued; use it to wake the UI.
     #[cfg(not(test))]
-    pub fn start() -> Option<Self> {
+    pub fn start(on_event: impl Fn() + Send + 'static) -> Option<Self> {
         #[cfg(windows)]
         let hwnd = Some(main_window()?);
         #[cfg(not(windows))]
@@ -52,13 +53,14 @@ impl Media {
                 if let Ok(mut queue) = sink.lock() {
                     queue.push(event);
                 }
+                on_event();
             })
             .ok()?;
         Some(Self { controls, events, shown: Shown::default() })
     }
 
     #[cfg(test)]
-    pub fn start() -> Option<Self> {
+    pub fn start(_on_event: impl Fn() + Send + 'static) -> Option<Self> {
         None
     }
 

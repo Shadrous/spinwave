@@ -82,11 +82,12 @@ cargo clippy --all-targets -- -D warnings
   - The disk cache (`disk_cache.rs`) and preferences (`prefs.rs`).
 - `qml/`: thin Qt Quick views and small Material 3 parts (`IconButton`, `PillButton`, `Segmented`, `Toggle`, …). Colors only come from the Rust `Theme`.
 
-- `ui-rugkit/`: the same app on [rugkit](https://github.com/Shadrous/rugkit) instead of Qt (macOS only, in progress). It compiles the shared files from `src/` directly, so both apps use the same sign-in, data and cache. It settles at about 95 MB while playing.
+- `ui-rugkit/`: the same app on [rugkit](https://github.com/Shadrous/rugkit) instead of Qt (macOS only, not packaged yet). It compiles the shared files from `src/` directly, so both apps use the same sign-in, data, colors and cache. `controller/` drives them, `state.rs` holds what's on screen, `views/` draws it. The sign-in window is a separate program, `spinwave-sign-in`, so the player never loads a web view.
 
 ```sh
 cd ui-rugkit
-cargo run --release              # --offline: cached rows only, no keyring access
+cargo build --release            # builds the player and the sign-in window
+target/release/spinwave-rugkit   # --offline: cached rows only, no keyring access
 ```
 
 Playback uses YouTube's InnerTube player API. Audio is fetched in 256 KiB ranges, held in memory only and decoded by `rodio`.

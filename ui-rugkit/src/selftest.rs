@@ -1,19 +1,28 @@
-//! `SPINWAVE_SELFTEST=1`: drive the real controller through play → search →
-//! next with the user's session, logging each step to stderr. It calls the
-//! same `Player` methods the buttons and list rows call; it does not click.
+//! `SPINWAVE_SELFTEST=1`: walk the app through its screens with the user's
+//! session, muted, logging each step to stderr. It calls the same controller
+//! methods the buttons and list rows call; it does not click. It only reads
+//! from the account: no likes, no playlist edits.
 
 use std::time::{Duration, Instant};
 
-use crate::player::Player;
+use crate::controller::Controller;
+use crate::state::{CardKind, Screen, Source};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long the song keeps playing at the end, for measuring.
+const SOAK: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Step {
     Home,
     Play,
+    Lyrics,
     Search,
     Next,
+    Artist,
+    Library,
+    Playlist,
+    History,
     Soak,
     Done,
 }
@@ -33,87 +42,109 @@ impl SelfTest {
         }
     }
 
-    fn go(&mut self, step: Step) {
-        eprintln!("selftest: -> {step:?}");
+    fn go(&mut self, step: Step, found: &str) {
+        eprintln!("selftest: {:?} ok, {found}", self.step);
         self.step = step;
         self.since = Instant::now();
     }
 
-    /// Advance one step if its condition holds. Call after `Player::pump`.
-    pub fn tick(&mut self, p: &mut Player) {
-        let s = p.s;
-        // The first step may wait on a person answering the keychain prompt.
+    /// Advance one step if its condition holds. Call after `Controller::pump`.
+    pub fn tick(&mut self, app: &mut Controller) {
+        let s = app.s;
         let limit = match self.step {
+            // May wait on a person answering the keychain prompt.
             Step::Home => Duration::from_secs(600),
+            Step::Soak | Step::Done => Duration::MAX,
             _ => STEP_TIMEOUT,
         };
-        if self.step != Step::Soak && self.step != Step::Done && self.since.elapsed() > limit {
+        if self.since.elapsed() > limit {
             eprintln!(
-                "selftest: FAIL {:?} timed out (status={:?} error={:?})",
+                "selftest: FAIL {:?} timed out (list={:?} playlist={:?} page={:?} error={:?})",
                 self.step,
                 s.list_status.get_untracked(),
+                s.playlist_status.get_untracked(),
+                s.page_status.get_untracked(),
                 s.error.get_untracked()
             );
-            self.go(Step::Done);
+            self.step = Step::Done;
             return;
         }
+        let songs = s.songs.with_untracked(|rows| rows.len());
+        let loaded = !s.list_status.with_untracked(|status| status.ends_with('…'));
         match self.step {
-            Step::Home => {
-                if s.list_title.get_untracked() == "Home"
-                    && p.list_settled()
-                    && !s.songs.get_untracked().is_empty()
-                    && s.account.get_untracked() != "Offline"
-                {
-                    eprintln!("selftest: home ok, {} rows", s.songs.get_untracked().len());
-                    p.mute();
-                    p.play_row(0);
-                    self.go(Step::Play);
-                }
+            Step::Home if s.premium.get_untracked() && loaded && songs > 0 => {
+                app.play_row(Source::Songs, 0);
+                self.go(Step::Play, &format!("{songs} songs"));
             }
-            Step::Play => {
-                if s.playing.get_untracked() && s.position.get_untracked() >= 3 {
-                    self.played = s.title.get_untracked();
-                    eprintln!(
-                        "selftest: play ok, {:?} at {}s of {}s",
-                        self.played,
-                        s.position.get_untracked(),
-                        s.duration.get_untracked()
-                    );
-                    p.search("travis scott");
-                    self.go(Step::Search);
-                }
+            Step::Play if s.playing.get_untracked() && s.position.get_untracked() >= 3 => {
+                self.played = s.title.get_untracked();
+                app.toggle_lyrics();
+                let length = s.duration.get_untracked();
+                self.go(Step::Lyrics, &format!("{:?}, {length} s long", self.played));
             }
-            Step::Search => {
-                if s.list_title.get_untracked().starts_with("Results") && p.list_settled() {
-                    let rows = s.songs.get_untracked();
-                    eprintln!(
-                        "selftest: search ok, {} rows, first {:?}; still playing={}",
-                        rows.len(),
-                        rows.first().map(|t| t.title.clone()).unwrap_or_default(),
-                        s.playing.get_untracked()
-                    );
-                    p.next();
-                    self.go(Step::Next);
-                }
+            Step::Lyrics if s.lyrics.with_untracked(|l| !l.ends_with('…')) => {
+                let lines = s.lyrics.with_untracked(|l| l.lines().count());
+                app.toggle_lyrics();
+                app.search("travis scott");
+                self.go(Step::Search, &format!("{lines} lines"));
             }
-            Step::Next => {
-                let title = s.title.get_untracked();
-                if title != self.played
-                    && s.playing.get_untracked()
+            Step::Search if loaded && s.cards.with_untracked(|c| !c.is_empty()) => {
+                let cards = s.cards.with_untracked(|c| c.len());
+                app.next();
+                self.go(Step::Next, &format!("{songs} songs, {cards} cards"));
+            }
+            Step::Next
+                if s.playing.get_untracked()
                     && s.position.get_untracked() >= 2
-                {
-                    eprintln!("selftest: next ok, now {title:?}");
-                    eprintln!("selftest: soaking 120s while playing");
-                    self.go(Step::Soak);
+                    && s.title.get_untracked() != self.played =>
+            {
+                let title = s.title.get_untracked();
+                let cards = s.cards.get_untracked();
+                if let Some(card) = cards.iter().find(|card| card.kind == CardKind::Artist) {
+                    app.open_card(card);
+                }
+                self.go(Step::Artist, &format!("now {title:?}"));
+            }
+            Step::Artist => {
+                if let Some(page) = s.page.get_untracked() {
+                    let top = s.page_songs.with_untracked(|rows| rows.len());
+                    app.go(Screen::Library);
+                    self.go(
+                        Step::Library,
+                        &format!(
+                            "{:?}, {top} songs, {} shelves",
+                            page.title,
+                            page.shelves.len()
+                        ),
+                    );
                 }
             }
-            Step::Soak => {
-                if self.since.elapsed() > Duration::from_secs(120) {
-                    eprintln!("selftest: soak done, playing={}", s.playing.get_untracked());
-                    self.go(Step::Done);
+            Step::Library => {
+                let playlists = s.playlists.get_untracked();
+                if let Some(first) = playlists.first() {
+                    app.open_card(first);
+                    self.go(Step::Playlist, &format!("{} playlists", playlists.len()));
                 }
             }
-            Step::Done => {}
+            Step::Playlist => {
+                let rows = s.playlist_songs.with_untracked(|rows| rows.len());
+                if rows > 0 {
+                    app.go(Screen::History);
+                    self.go(Step::History, &format!("{rows} songs"));
+                }
+            }
+            Step::History => {
+                let rows = s.history.with_untracked(|rows| rows.len());
+                if rows > 0 {
+                    app.go(Screen::Home);
+                    self.go(Step::Soak, &format!("{rows} songs; playing for 120 s"));
+                }
+            }
+            Step::Soak if self.since.elapsed() > SOAK => {
+                let playing = s.playing.get_untracked();
+                self.go(Step::Done, &format!("still playing={playing}"));
+            }
+            _ => {}
         }
     }
 }

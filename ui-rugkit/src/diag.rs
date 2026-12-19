@@ -62,7 +62,11 @@ fn log_peak(total: i64, size: usize) {
         pthread_getname_np(pthread_self(), name.as_mut_ptr().cast(), name.len());
         let len = name.iter().position(|b| *b == 0).unwrap_or(0);
         let name = std::str::from_utf8(&name[..len]).unwrap_or("?");
-        let _ = writeln!(out, "diag: new peak {} MB by {name:?} (+{size} B)", total >> 20);
+        let _ = writeln!(
+            out,
+            "diag: new peak {} MB by {name:?} (+{size} B)",
+            total >> 20
+        );
         let len = out.position() as usize;
         write(2, line.as_ptr().cast(), len);
     }
@@ -76,7 +80,9 @@ fn count(size: usize, sign: i64) {
         PEAK.fetch_max(total, Relaxed);
         let logged = LOGGED_PEAK.load(Relaxed);
         if total > logged + (3 << 20)
-            && LOGGED_PEAK.compare_exchange(logged, total, Relaxed, Relaxed).is_ok()
+            && LOGGED_PEAK
+                .compare_exchange(logged, total, Relaxed, Relaxed)
+                .is_ok()
         {
             log_peak(total, size);
         }

@@ -1,5 +1,6 @@
 [package]
 name = "spinwave-rugkit"
+default-run = "spinwave-rugkit"
 version = "0.1.0"
 edition = "2021"  # same as the Qt app, so shared files compile identically
 license = "MIT"
@@ -9,6 +10,11 @@ description = "Spinwave on rugkit, sharing the Qt app's data, auth and playback 
 [[bin]]
 name = "spinwave-rugkit"
 path = "src/main.rs"
+
+# The sign-in window, kept out of the app so it never loads a web view.
+[[bin]]
+name = "spinwave-sign-in"
+path = "src/bin/spinwave-sign-in.rs"
 
 [features]
 # Log what the heap holds and choose the allocator at launch; see src/diag.rs.
@@ -30,6 +36,12 @@ reqwest = { version = "0.12", features = ["json", "cookies"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 keyring = "4"
+# Media keys and Now Playing.
+souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
+# The sign-in window only (bin/spinwave-sign-in.rs). One version ahead of the
+# Qt app: these share gtk 0.19 with rugkit, which cargo resolves even on macOS.
+wry = { version = "0.58", default-features = false }
+tao = "0.38"
 # Only for `--features diag` (src/diag.rs).
 mimalloc = { version = "0.1", default-features = false, optional = true }
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"], optional = true }

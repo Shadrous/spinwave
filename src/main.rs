@@ -9,6 +9,7 @@ mod legal;
 mod models;
 mod playback;
 mod media_controls;
+mod palette;
 mod paths;
 mod sign_in;
 mod prefs;
@@ -1260,7 +1261,7 @@ impl Backend {
         use crate::media_controls::{Event, SeekDirection};
         // Windows attaches to the shown window, which may not exist at restore.
         if cfg!(windows) && self.media.is_none() {
-            self.media = crate::media_controls::Media::start();
+            self.media = crate::media_controls::Media::start(|| {});
             self.sync_media(true);
         }
         let Some(events) = self.media.as_ref().map(|m| m.take_events()) else {
@@ -1290,7 +1291,7 @@ impl Backend {
     fn restore_playback_session(&mut self) {
         // Launch hook: register with the OS media controls once.
         if self.media.is_none() {
-            self.media = crate::media_controls::Media::start();
+            self.media = crate::media_controls::Media::start(|| {});
         }
         if !self.resume_enabled || self.queue.current().is_some() {
             return;

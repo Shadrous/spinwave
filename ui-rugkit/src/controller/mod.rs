@@ -1,0 +1,337 @@
+//! The app behind the screen: session, lists, playback and account actions.
+//!
+//! This is the Qt shell's `Backend` (`../../../src/main.rs`) without the Qt
+//! polling slots, driving the same shared modules: the keyring session, the
+//! fail-closed Premium gate, `LiveUrlSource`, the shuffle queue and the lean
+//! audio backend. Nothing here bypasses the gate: playback is checked before
+//! the stream request and again before the audio backend gets the ticket.
+//!
+//! Workers report through [`Post`], which wakes the window. [`Controller::pump`]
+//! moves their results into signals. Views never borrow the controller while
+//! it changes signals: they read [`Signals`] and call it from click handlers.
+
+mod account;
+mod browse;
+mod player;
+mod session;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::Thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use rugkit::WakeHandle;
+
+use crate::media_controls::Media;
+use crate::models::Track;
+use crate::playback::backend::AudioBackend;
+use crate::playback::lean::LeanBackend;
+use crate::playback::queue::Queue;
+use crate::prefs::Prefs;
+use crate::premium_gate::PremiumGate;
+use crate::state::{Screen, Signals};
+
+/// How often the window wakes while a library, playlist or page loads (the
+/// shared loaders publish a status to poll, with no callback).
+const POLL_MS: u64 = 100;
+/// How often it wakes while a song plays.
+const TICK_MS: u64 = 1000;
+const TOAST: Duration = Duration::from_millis(2800);
+
+/// A finished piece of background work.
+enum Done {
+    Session(u64, session::Load),
+    Liked(u64, HashSet<String>),
+    Songs(u64, Result<Vec<Track>, String>),
+    Cards(u64, Vec<crate::state::Card>),
+    Stream(player::StreamLoad),
+    SignInWindow(Option<String>),
+    Toast(String),
+}
+
+/// A worker's way back to the UI thread.
+#[derive(Clone, Default)]
+struct Post {
+    inbox: Arc<Mutex<Vec<Done>>>,
+    wake: Option<WakeHandle>,
+}
+
+impl Post {
+    fn send(&self, done: Done) {
+        if let Ok(mut inbox) = self.inbox.lock() {
+            inbox.push(done);
+        }
+        if let Some(wake) = &self.wake {
+            wake.wake();
+        }
+    }
+}
+
+/// Run `work` on a named thread; it reports through the [`Post`] it gets.
+fn worker(name: &str, post: &Post, work: impl FnOnce(Post) + Send + 'static) -> bool {
+    let post = post.clone();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || work(post))
+        .is_ok()
+}
+
+/// Wakes the window at an interval; its thread sleeps while the interval is 0.
+struct Ticker {
+    every_ms: Arc<AtomicU64>,
+    thread: Thread,
+}
+
+impl Ticker {
+    fn start(wake: WakeHandle) -> Option<Self> {
+        let every_ms = Arc::new(AtomicU64::new(0));
+        let interval = Arc::clone(&every_ms);
+        let handle = std::thread::Builder::new()
+            .name("tick".into())
+            .spawn(move || loop {
+                match interval.load(Ordering::Relaxed) {
+                    0 => std::thread::park(),
+                    ms => {
+                        std::thread::park_timeout(Duration::from_millis(ms));
+                        if interval.load(Ordering::Relaxed) != 0 {
+                            wake.wake();
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            every_ms,
+            thread: handle.thread().clone(),
+        })
+    }
+
+    fn set(&self, ms: u64) {
+        if self.every_ms.swap(ms, Ordering::Relaxed) != ms {
+            self.thread.unpark();
+        }
+    }
+}
+
+pub struct Controller {
+    pub s: Signals,
+    post: Post,
+    ticker: Option<Ticker>,
+    /// Never touch the keychain or the network for the session: cached lists
+    /// only (`--offline` / `SPINWAVE_OFFLINE=1`).
+    offline: bool,
+    /// Diagnostic (`--offline --simulate-playing`): fake a playing track so
+    /// the UI ticks once a second exactly as in playback, with no audio.
+    simulated: Option<Instant>,
+    /// Self-test: play muted and leave the saved queue alone.
+    testing: bool,
+
+    // Session (session.rs).
+    gate: PremiumGate,
+    gate_status: &'static str,
+    account_name: String,
+    /// Bumped when the account changes, so late workers are ignored.
+    account_gen: u64,
+    /// A saved session is shown and the live check is still running.
+    rechecking: bool,
+    sign_in_window: Option<std::process::Child>,
+
+    // Playback (player.rs).
+    queue: Queue,
+    audio: LeanBackend,
+    stream_token: u64,
+    pending: Option<player::Pending>,
+    /// Playlist the queue came from; empty when it isn't one.
+    source_playlist: String,
+    /// A restored song and the second it continues from, until it's played.
+    resume_at: Option<(String, u32)>,
+    /// Songs started since launch, newest first.
+    recent_plays: Vec<Track>,
+    media: Option<Media>,
+
+    // Lists (browse.rs).
+    songs_token: u64,
+    library_token: Option<u64>,
+    playlist: browse::OpenPlaylist,
+    page_token: Option<u64>,
+    /// Where Back returns to from a playlist or page.
+    came_from: Screen,
+    /// Song whose lyrics are still loading.
+    lyrics_for: Option<String>,
+
+    // Account actions (account.rs).
+    liked: HashSet<String>,
+    /// Ratings given before the liked songs loaded; they win over it.
+    rated: HashMap<String, bool>,
+
+    toast_until: Option<Instant>,
+    /// The settings last applied, to notice a toggle or slider that moved.
+    prefs: Prefs,
+    volume: f64,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn runtime() -> Option<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()
+}
+
+/// A client for the stored session, for one worker.
+fn client() -> Option<(ytmusicapi::YTMusic, tokio::runtime::Runtime)> {
+    let (_session, yt) = crate::auth::Session::restore(&crate::auth::KeyringStore).ok()??;
+    Some((yt, runtime()?))
+}
+
+impl Controller {
+    pub fn new() -> Self {
+        let s = Signals::new();
+        Self {
+            s,
+            post: Post::default(),
+            ticker: None,
+            offline: false,
+            simulated: None,
+            testing: false,
+            gate: PremiumGate::new_logged_out(),
+            gate_status: "loggedOut",
+            account_name: String::new(),
+            account_gen: 0,
+            rechecking: false,
+            sign_in_window: None,
+            queue: Queue::new(),
+            audio: LeanBackend::new(),
+            stream_token: 0,
+            pending: None,
+            source_playlist: String::new(),
+            resume_at: None,
+            recent_plays: Vec::new(),
+            media: None,
+            songs_token: 0,
+            library_token: None,
+            playlist: browse::OpenPlaylist::default(),
+            page_token: None,
+            came_from: Screen::Home,
+            lyrics_for: None,
+            liked: HashSet::new(),
+            rated: HashMap::new(),
+            toast_until: None,
+            prefs: crate::prefs::load(),
+            volume: s.volume.get_untracked(),
+        }
+    }
+
+    /// Keychain-free mode: see [`Controller::offline`].
+    pub fn set_offline(&mut self, simulate_playing: bool) {
+        self.offline = true;
+        self.simulated = simulate_playing.then(Instant::now);
+    }
+
+    /// Play muted and don't replace the user's saved queue (`selftest.rs`).
+    pub fn start_test(&mut self) {
+        self.testing = true;
+        self.audio.set_volume(0.0);
+    }
+
+    /// Hook up the window's wake handle, then restore the session and queue.
+    pub fn attach(&mut self, wake: WakeHandle) {
+        self.ticker = Ticker::start(wake.clone());
+        self.post.wake = Some(wake.clone());
+        if self.offline {
+            self.show_offline();
+            if self.simulated.is_some() {
+                self.preview_playing();
+            }
+            return;
+        }
+        self.media = Media::start(move || wake.wake());
+        self.restore_queue();
+        self.restore_session();
+    }
+
+    /// Move finished background work into signals and advance the position.
+    /// Called on every wake and before every frame.
+    pub fn pump(&mut self) {
+        let done = self
+            .post
+            .inbox
+            .lock()
+            .map(|mut inbox| std::mem::take(&mut *inbox))
+            .unwrap_or_default();
+        for item in done {
+            match item {
+                Done::Session(gen, load) if gen == self.account_gen => self.finish_session(load),
+                Done::Liked(gen, ids) if gen == self.account_gen => self.finish_liked(ids),
+                Done::Session(..) | Done::Liked(..) => {}
+                Done::Songs(token, result) => self.finish_songs(token, result),
+                Done::Cards(token, cards) => self.finish_cards(token, cards),
+                Done::Stream(load) => self.finish_stream(load),
+                Done::SignInWindow(header) => self.finish_sign_in_window(header),
+                Done::Toast(text) => self.toast(text),
+            }
+        }
+        self.poll_lists();
+        self.poll_media_keys();
+        self.apply_settings();
+        self.advance_position();
+        if self.toast_until.is_some_and(|t| Instant::now() >= t) {
+            self.toast_until = None;
+            self.s.toast.set(String::new());
+        }
+        self.schedule_ticks();
+    }
+
+    fn schedule_ticks(&self) {
+        let Some(ticker) = &self.ticker else { return };
+        ticker.set(if self.lists_loading() {
+            POLL_MS
+        } else if self.s.playing.get_untracked() || self.toast_until.is_some() {
+            TICK_MS
+        } else {
+            0
+        });
+    }
+
+    /// The settings toggles, the volume slider and closing a dialog only
+    /// write signals; pick up what changed.
+    fn apply_settings(&mut self) {
+        if self.sign_in_window.is_some() && !self.s.sign_in_open.get_untracked() {
+            self.cancel_sign_in();
+        }
+        let prefs = Prefs {
+            resume: self.s.resume.get_untracked(),
+            resume_position: self.s.resume_position.get_untracked(),
+            low_performance: self.s.low_performance.get_untracked(),
+        };
+        if prefs != self.prefs {
+            self.prefs = prefs;
+            crate::prefs::save(prefs);
+        }
+        let volume = self.s.volume.get_untracked();
+        if (volume - self.volume).abs() > f64::EPSILON {
+            self.volume = volume;
+            self.audio.set_volume(volume as f32);
+        }
+    }
+
+    /// Show a one-line message above the player for a moment.
+    pub fn toast(&mut self, text: impl Into<String>) {
+        self.toast_until = Some(Instant::now() + TOAST);
+        self.s.toast.set(text.into());
+    }
+}
+
+impl Drop for Controller {
+    /// The window closed: remember the queue and end the sign-in window.
+    fn drop(&mut self) {
+        self.save_queue();
+        self.cancel_sign_in();
+    }
+}
