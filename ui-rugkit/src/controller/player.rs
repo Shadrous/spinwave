@@ -205,10 +205,9 @@ impl Controller {
         self.recent_plays.insert(0, track(&pending.item));
         self.recent_plays.truncate(RECENT_PLAYS);
         self.refresh_history();
-        let mut unknown = false;
+        let unknown = self.s.duration.get_untracked() == 0;
         batch(|| {
             if let Some(duration) = ticket.duration_secs().filter(|d| *d > 0) {
-                unknown = self.s.duration.get_untracked() == 0;
                 self.s.duration.set(duration);
             }
             self.s.playing.set(true);
@@ -338,8 +337,11 @@ impl Controller {
 
     pub(super) fn seek(&mut self, to: Duration) {
         // Stop short of the end, so aiming for the last seconds doesn't skip
-        // the song.
-        let last = self.s.duration.get_untracked().saturating_sub(2);
+        // the song. No limit while the length is unknown.
+        let last = match self.s.duration.get_untracked() {
+            0 => u32::MAX,
+            duration => duration.saturating_sub(2),
+        };
         let to = to.min(Duration::from_secs(u64::from(last)));
         let secs = to.as_secs() as u32;
         if let Some((_, at)) = self.resume_at.as_mut() {

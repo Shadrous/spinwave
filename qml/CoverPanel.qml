@@ -127,8 +127,13 @@ Rectangle {
                 boundsBehavior: Flickable.StopAtBounds
                 spacing: pane.timed ? 14 : 6
                 // Keep the line being sung in the upper half, unless someone is scrolling.
-                currentIndex: pane.line
-                highlightFollowsCurrentItem: pane.timed && !handsOff.running
+                function follow() {
+                    if (!handsOff.running && !moving) currentIndex = pane.timed ? pane.line : -1
+                }
+                Connections {
+                    target: pane
+                    function onLineChanged() { lyricsList.follow() }
+                }
                 highlightRangeMode: ListView.ApplyRange
                 preferredHighlightBegin: height * 0.3
                 preferredHighlightEnd: height * 0.45
@@ -136,7 +141,7 @@ Rectangle {
                 onMovementEnded: handsOff.restart()
                 Timer { id: handsOff; interval: 4000 }
                 model: pane.lyrics ? pane.lyrics.lines : []
-                onModelChanged: positionViewAtBeginning()
+                onModelChanged: { handsOff.stop(); positionViewAtBeginning(); follow() }
                 delegate: Text {
                     required property string modelData
                     required property int index
@@ -153,6 +158,7 @@ Rectangle {
                             handsOff.stop()
                             Backend.seekToMs(pane.lyrics.times[index])
                             pane.followSong()
+                            lyricsList.follow()
                         }
                     }
                 }

@@ -341,44 +341,39 @@ pub fn classify_stream_status(status: u16) -> Result<(), PlaybackError> {
     }
 }
 
-/// Pick the best audio-only URL from a `player` (`get_song`) response,
-/// reading `streamingData` IN MEMORY ONLY. The response value (and every
-/// URL not picked) is dropped with the call — nothing is logged, persisted,
-/// or cached. Prefers `audio/mp4` (which this app decodes), then highest bitrate.
+/// How well this app plays a format: stereo AAC-LC, then HE-AAC; `None` for
+/// what it can't decode (Opus, Dolby, surround).
+fn playable(format: &serde_json::Value) -> Option<u8> {
+    let mime = format.get("mimeType")?.as_str()?;
+    let channels = format.get("audioChannels").and_then(serde_json::Value::as_u64);
+    if !mime.starts_with("audio/mp4") || channels.is_some_and(|n| n > 2) {
+        return None;
+    }
+    match mime.split_once("codecs=") {
+        Some((_, codecs)) if codecs.contains("mp4a.40.2") => Some(2),
+        Some((_, codecs)) if codecs.contains("mp4a.40.5") => Some(1),
+        Some(_) => None,
+        None => Some(2),
+    }
+}
+
+/// Pick the best audio-only URL this app can play from a `player` (`get_song`)
+/// response, reading `streamingData` IN MEMORY ONLY. The response value (and
+/// every URL not picked) is dropped with the call: nothing is logged,
+/// persisted, or cached.
 pub fn pick_audio_url(player_json: &serde_json::Value) -> Option<String> {
     let streaming = player_json.get("streamingData")?;
-    let mut candidates: Vec<(&str, &str, u64)> = Vec::new();
-    for key in ["formats", "adaptiveFormats"] {
-        if let Some(list) = streaming.get(key).and_then(serde_json::Value::as_array) {
-            for f in list {
-                let mime = f
-                    .get("mimeType")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                if !mime.contains("audio") {
-                    continue;
-                }
-                let url = f
-                    .get("url")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                if url.is_empty() {
-                    continue;
-                }
-                let bitrate = f
-                    .get("bitrate")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                candidates.push((mime, url, bitrate));
-            }
-        }
-    }
-    candidates.sort_by(|a, b| {
-        let mp4_a = u8::from(a.0.contains("mp4"));
-        let mp4_b = u8::from(b.0.contains("mp4"));
-        mp4_b.cmp(&mp4_a).then(b.2.cmp(&a.2))
-    });
-    candidates.into_iter().next().map(|(_, url, _)| url.to_string())
+    let lists = ["formats", "adaptiveFormats"].into_iter().filter_map(|key| streaming.get(key));
+    let formats = lists.filter_map(serde_json::Value::as_array).flatten();
+    formats
+        .filter_map(|format| {
+            let rank = playable(format)?;
+            let url = format.get("url")?.as_str().filter(|url| !url.is_empty())?;
+            let bitrate = format.get("bitrate").and_then(serde_json::Value::as_u64);
+            Some(((rank, bitrate.unwrap_or(0)), url))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, url)| url.to_string())
 }
 
 /// Source of playback URLs + radio refills. The live impl calls the gate
@@ -529,6 +524,24 @@ impl PlaybackUrlSource for LiveUrlSource<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_formats_this_app_decodes_are_picked() {
+        let format = |mime: &str, channels: u32, bitrate: u32, url: &str| {
+            serde_json::json!({"mimeType": mime, "audioChannels": channels, "bitrate": bitrate, "url": url})
+        };
+        let pick = |formats: Vec<serde_json::Value>| {
+            pick_audio_url(&serde_json::json!({"streamingData": {"adaptiveFormats": formats}}))
+        };
+        let dolby = format("audio/mp4; codecs=\"ec-3\"", 6, 384_000, "dolby");
+        let surround = format("audio/mp4; codecs=\"mp4a.40.2\"", 6, 256_000, "surround");
+        let low = format("audio/mp4; codecs=\"mp4a.40.5\"", 2, 200_000, "low");
+        let stereo = format("audio/mp4; codecs=\"mp4a.40.2\"", 2, 130_000, "stereo");
+        let opus = format("audio/webm; codecs=\"opus\"", 2, 150_000, "opus");
+        let all = vec![dolby.clone(), surround.clone(), low, stereo, opus.clone()];
+        assert_eq!(pick(all).as_deref(), Some("stereo"));
+        assert_eq!(pick(vec![dolby, surround, opus]), None);
+    }
 
     #[test]
     fn a_song_that_breaks_off_is_retried_once_per_place() {

@@ -2077,12 +2077,19 @@ impl Backend {
         }
     }
 
+    /// The furthest second to jump to: short of the end, so aiming for the
+    /// last seconds doesn't skip the song. No limit while the length is unknown.
+    fn last_seek(&self) -> i32 {
+        if self.duration > 0 { (self.duration - 2).max(0) } else { i32::MAX }
+    }
+
     /// Play from exactly `ms` (a line of the lyrics).
     #[qslot]
     fn seek_to_ms(&mut self, ms: i32) {
+        let ms = ms.clamp(0, self.last_seek().saturating_mul(1000));
         self.seek_to(ms / 1000);
         if self.resume_at.is_none() && self.playback_state == PlaybackState::Playing.as_str() {
-            self.audio.seek(std::time::Duration::from_millis(ms.max(0) as u64));
+            self.audio.seek(std::time::Duration::from_millis(ms as u64));
         }
     }
 
@@ -2164,7 +2171,7 @@ impl Backend {
         if self.playback_state == PlaybackState::Loading.as_str() {
             return;
         }
-        let clamped = pos.clamp(0, self.duration.max(0));
+        let clamped = pos.clamp(0, self.last_seek());
         if let Some((_, at)) = self.resume_at.as_mut() {
             *at = clamped as u32;
             // A warm-up opened at the old second; Play takes the normal path.

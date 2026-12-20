@@ -15,7 +15,11 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 /// How LRCLIB asks apps to identify themselves.
-const USER_AGENT: &str = concat!("Spinwave v", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!(
+    "Spinwave v",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/Shadrous/spinwave)"
+);
 const LRCLIB: &str = "https://lrclib.net/api";
 /// A recording this much longer or shorter (seconds) is another version, whose
 /// timings don't fit. LRCLIB's own matching uses the same limit.

@@ -24,10 +24,12 @@ const WINDOW: usize = 80;
 /// Requests running at once while loading ahead.
 const PARALLEL: usize = 3;
 /// Waits before the retries of a failed request.
-const RETRIES: [Duration; 3] = [
+const RETRIES: [Duration; 5] = [
     Duration::from_millis(150),
     Duration::from_millis(500),
     Duration::from_millis(1500),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
 ];
 
 /// An address refused this soon after it was new hasn't expired: YouTube won't
@@ -219,6 +221,8 @@ impl SongStream {
     pub(super) fn expect(self: &Arc<Self>, first: u64, second: u64) -> bool {
         let mut state = self.lock();
         (state.cursor, state.next) = (first / PIECE, second / PIECE);
+        // What failed while loading ahead may work by now.
+        state.failed.clear();
         self.plan(&mut state);
         state.pieces.contains_key(&state.cursor) && state.pieces.contains_key(&state.next)
     }
@@ -249,6 +253,7 @@ impl SongStream {
         let mut state = self.lock();
         if state.cursor != index {
             state.cursor = index;
+            state.failed.remove(&index);
             self.plan(&mut state);
         }
         loop {
@@ -515,6 +520,24 @@ pub(super) mod tests {
         assert!(start.elapsed() < Duration::from_millis(100));
         stream.close();
         assert_eq!(stream.read(SECOND, 0, &mut [0; 8]), Err(Halt::Interrupted));
+    }
+
+    #[test]
+    fn what_failed_ahead_of_time_is_tried_again_when_needed() {
+        let data = song(9);
+        let (stream, _) = serve(&data, FIRST);
+        stream.read(FIRST, 0, &mut [0; 8]).unwrap();
+        {
+            let mut state = stream.lock();
+            state.pieces.remove(&5);
+            if let Some(task) = state.loading.remove(&5) {
+                task.abort();
+            }
+            state.failed.insert(5, PlaybackError::Transport);
+        }
+        let mut out = [0; 8];
+        stream.read(FIRST, 5 * PIECE, &mut out).unwrap();
+        assert_eq!(out, data[5 * PIECE as usize..][..8]);
     }
 
     #[test]

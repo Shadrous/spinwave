@@ -103,6 +103,8 @@ struct Shared {
     mailbox: Mutex<Mailbox>,
     volume: AtomicU32,
     paused: AtomicBool,
+    /// The newest request's id.
+    newest: AtomicU32,
     /// What's being heard: the request's id and the position in milliseconds.
     heard: AtomicU64,
     /// The request whose song played to its end.
@@ -116,10 +118,14 @@ impl Shared {
         *self.format.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Give the callback its next section.
+    /// Give the callback its next section, unless something newer was asked for:
+    /// the last song's thread may still be at it when the next one starts.
     fn hand_over(&self, section: Section) {
         let old = {
             let mut mailbox = self.mailbox.lock().unwrap_or_else(PoisonError::into_inner);
+            if section.request.id != self.newest.load(Ordering::Relaxed) {
+                return;
+            }
             std::mem::replace(&mut *mailbox, Mailbox { next: Some(section), spent: None })
         };
         // Freed here: the callback must not free memory, nor wait while this does.
@@ -244,7 +250,13 @@ fn build<T: SizedSample + FromSample<f32>>(
                     }
                 }
             },
-            move |_| lost.store(true, Ordering::Relaxed),
+            // Others, such as an underrun, pass by themselves.
+            move |error| {
+                use cpal::StreamError::{DeviceNotAvailable, StreamInvalidated};
+                if matches!(error, DeviceNotAvailable | StreamInvalidated) {
+                    lost.store(true, Ordering::Relaxed);
+                }
+            },
             None,
         )
         .ok()
@@ -416,6 +428,7 @@ impl AudioPlayer {
                 mailbox: Mutex::default(),
                 volume: AtomicU32::new(0.8f32.to_bits()),
                 paused: AtomicBool::new(true),
+                newest: AtomicU32::new(0),
                 heard: AtomicU64::new(0),
                 finished: AtomicU32::new(0),
                 error: Mutex::new(None),
@@ -456,6 +469,8 @@ impl AudioPlayer {
         // 0 means nothing.
         self.last_id = self.last_id.wrapping_add(1).max(1);
         let at_ms = u32::try_from(at.as_millis()).unwrap_or(u32::MAX);
+        let _mailbox = self.shared.mailbox.lock().unwrap_or_else(PoisonError::into_inner);
+        self.shared.newest.store(self.last_id, Ordering::Relaxed);
         Request { id: self.last_id, at_ms }
     }
 
@@ -523,9 +538,14 @@ impl AudioPlayer {
         self.song.as_ref().is_some_and(|song| song.request.id == finished)
     }
 
-    /// Why the song can't go on, once. A seek tries again.
+    /// Why the song can't go on, once. A seek tries again. Ask regularly while
+    /// playing: this also moves the sound to another device if its own is gone.
     pub fn take_error(&mut self) -> Option<PlaybackError> {
         let current = self.song.as_ref()?.request.id;
+        let lost = self.output.as_ref().is_some_and(|o| o.lost.load(Ordering::Relaxed));
+        if lost && !self.shared.paused.load(Ordering::Relaxed) && !self.set_running(true) {
+            return Some(PlaybackError::BackendUnavailable);
+        }
         let (id, error) = self.shared.error.lock().unwrap_or_else(PoisonError::into_inner).take()?;
         (id == current).then_some(error)
     }
@@ -635,6 +655,18 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+
+    #[test]
+    fn the_last_songs_late_section_never_replaces_the_new_songs() {
+        let mut rig = Rig::new(SONG, Duration::ZERO);
+        rig.until_heard();
+        let old = rig.player.song.as_ref().unwrap().request;
+        let new = rig.player.next_request(secs(7));
+        rig.player.shared.hand_over(Section::silence(new, false));
+        rig.player.shared.hand_over(Section::silence(old, true));
+        rig.buffer();
+        assert_eq!(rig.mixer.section.as_ref().unwrap().request, new);
     }
 
     #[test]
