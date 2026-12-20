@@ -82,11 +82,12 @@ impl SelfTest {
                 let length = s.duration.get_untracked();
                 self.go(Step::Lyrics, &format!("{:?}, {length} s long", self.played));
             }
-            Step::Lyrics if s.lyrics.with_untracked(|l| !l.ends_with('…')) => {
-                let lines = s.lyrics.with_untracked(|l| l.lines().count());
+            Step::Lyrics if s.lyrics_note.with_untracked(|note| !note.ends_with('…')) => {
+                let lyrics = s.lyrics.get_untracked();
+                let (lines, timed) = (lyrics.lines.len(), lyrics.times.len());
                 app.toggle_lyrics();
                 app.search("travis scott");
-                self.go(Step::Search, &format!("{lines} lines"));
+                self.go(Step::Search, &format!("{lines} lines, {timed} timed"));
             }
             Step::Search if loaded && s.cards.with_untracked(|c| !c.is_empty()) => {
                 let cards = s.cards.with_untracked(|c| c.len());

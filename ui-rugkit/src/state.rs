@@ -97,6 +97,24 @@ pub enum SignIn {
     Failed(String),
 }
 
+/// A song's lyrics (see `ytmusic::lyrics`).
+#[derive(Debug, Default, PartialEq)]
+pub struct Lyrics {
+    pub lines: Vec<String>,
+    /// When each line starts (milliseconds); empty if that isn't known.
+    pub times: Vec<u32>,
+    pub source: String,
+}
+
+impl Lyrics {
+    /// The line at `ms` into the song.
+    pub fn line_at(&self, ms: u32) -> Option<usize> {
+        self.times
+            .partition_point(|start| *start <= ms)
+            .checked_sub(1)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Signals {
     pub screen: Signal<Screen>,
@@ -155,8 +173,11 @@ pub struct Signals {
 
     // Lyrics over the cover.
     pub lyrics_on: Signal<bool>,
-    /// The words, or a loading / "no lyrics" line.
-    pub lyrics: Signal<String>,
+    pub lyrics: Signal<Rc<Lyrics>>,
+    /// Said instead of them: they're loading, or there are none.
+    pub lyrics_note: Signal<String>,
+    /// The line being sung, if the lyrics are timed.
+    pub lyrics_line: Signal<Option<usize>>,
 
     // Account.
     pub logged_in: Signal<bool>,
@@ -226,7 +247,9 @@ impl Signals {
             next_title: text(),
             queue_pos: signal((0, 0)),
             lyrics_on: signal(false),
-            lyrics: text(),
+            lyrics: signal(Rc::default()),
+            lyrics_note: text(),
+            lyrics_line: signal(None),
             logged_in: signal(false),
             premium: signal(false),
             account: text(),

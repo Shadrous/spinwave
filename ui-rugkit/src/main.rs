@@ -120,6 +120,7 @@ impl Spinwave {
             test.tick(&mut app);
         }
         drop(app);
+        self.cx.lyrics.update(&self.cx.s);
         self.note_new_art();
     }
 
@@ -220,6 +221,7 @@ impl App for Spinwave {
         }
         // Frames also come from input and animation; cheap when nothing is new.
         self.apply_background_work();
+        self.cx.lyrics.lay_out(painter, &self.cx.s);
         let calm = self.cx.s.low_performance.get_untracked();
         let frame = FrameInfo {
             reduce_motion: frame.reduce_motion || calm,

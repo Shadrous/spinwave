@@ -15,8 +15,27 @@ Rectangle {
 
     readonly property bool motion: Backend.isPlaying && !Backend.lowPerformance
     property bool lyricsOn: false
-    // Parsed lyrics ({lines, source}); null while loading / off.
+    // Parsed lyrics ({lines, times, source}); null while loading / off.
     property var lyrics: null
+    readonly property bool timed: pane.lyrics !== null && pane.lyrics.times.length > 0
+    // The line being sung.
+    property int line: -1
+
+    // Find the line being sung and sleep until the next one.
+    function followSong() {
+        lineClock.stop()
+        if (!pane.timed) { pane.line = -1; return }
+        var now = Backend.positionMs()
+        var times = pane.lyrics.times
+        var next = 0
+        while (next < times.length && times[next] <= now) next++
+        pane.line = next - 1
+        if (next < times.length && Backend.isPlaying) {
+            lineClock.interval = Math.max(10, Math.min(1000, times[next] - now + 1))
+            lineClock.start()
+        }
+    }
+    Timer { id: lineClock; onTriggered: pane.followSong() }
 
     function loadLyrics() {
         if (!pane.lyricsOn || Backend.videoId.length === 0) {
@@ -24,7 +43,7 @@ Rectangle {
             pane.lyrics = null
             return
         }
-        var raw = Backend.lyricsJson(Backend.videoId)
+        var raw = Backend.lyricsJson()
         if (raw.length === 0) {
             pane.lyrics = null
             lyricsPoll.start()
@@ -32,12 +51,15 @@ Rectangle {
         }
         lyricsPoll.stop()
         pane.lyrics = JSON.parse(raw)
+        pane.followSong()
     }
     Timer { id: lyricsPoll; interval: 300; repeat: true; onTriggered: pane.loadLyrics() }
     onLyricsOnChanged: loadLyrics()
     Connections {
         target: Backend
         function onVideoIdChanged() { pane.loadLyrics() }
+        function onIsPlayingChanged() { pane.followSong() }
+        function onPositionChanged() { pane.followSong() }
     }
 
     RoundImage {
@@ -103,18 +125,36 @@ Rectangle {
                 anchors.rightMargin: 28
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                spacing: 6
+                spacing: pane.timed ? 14 : 6
+                // Keep the line being sung in the upper half, unless someone is scrolling.
+                currentIndex: pane.line
+                highlightFollowsCurrentItem: pane.timed && !handsOff.running
+                highlightRangeMode: ListView.ApplyRange
+                preferredHighlightBegin: height * 0.3
+                preferredHighlightEnd: height * 0.45
+                highlightMoveDuration: Backend.lowPerformance ? 0 : 350
+                onMovementEnded: handsOff.restart()
+                Timer { id: handsOff; interval: 4000 }
                 model: pane.lyrics ? pane.lyrics.lines : []
                 onModelChanged: positionViewAtBeginning()
                 delegate: Text {
                     required property string modelData
+                    required property int index
                     width: lyricsList.width
                     text: modelData.length > 0 ? modelData : " "
-                    color: Qt.rgba(1, 1, 1, 0.92)
+                    color: Qt.rgba(1, 1, 1, !pane.timed ? 0.92 : index === pane.line ? 1 : 0.45)
                     font.family: "Google Sans Flex"
                     font.pixelSize: 22
                     font.weight: Font.DemiBold
                     wrapMode: Text.WordWrap
+                    TapHandler {
+                        enabled: pane.timed
+                        onTapped: {
+                            handsOff.stop()
+                            Backend.seekToMs(pane.lyrics.times[index])
+                            pane.followSong()
+                        }
+                    }
                 }
                 footer: Text {
                     width: lyricsList.width

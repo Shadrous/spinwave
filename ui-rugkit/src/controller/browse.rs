@@ -2,13 +2,15 @@
 //! artist and album pages, and lyrics.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use rugkit::batch;
 use serde_json::Value;
 
 use super::{worker, Controller, Done};
 use crate::models::{self, Album, Artist, Track};
-use crate::state::{Card, CardKind, PageInfo, Rows, Screen, SongMenu, Source};
+use crate::playback::PlaybackState;
+use crate::state::{Card, CardKind, Lyrics, PageInfo, Rows, Screen, SongMenu, Source};
 use crate::ytmusic::{library, lyrics, pages, search};
 
 #[derive(Default)]
@@ -504,7 +506,7 @@ impl Controller {
             if token > 0 {
                 playlist.token = Some(token);
                 playlist.more = true;
-                self.schedule_ticks();
+                self.schedule_ticks(None);
             }
         }
     }
@@ -628,46 +630,91 @@ impl Controller {
     /// Fetch the current song's lyrics, only while they're shown.
     pub(super) fn load_lyrics(&mut self) {
         self.lyrics_for = None;
-        let video_id = self.s.video_id.get_untracked();
-        if !self.s.lyrics_on.get_untracked() || video_id.is_empty() {
+        let s = self.s;
+        let video_id = s.video_id.get_untracked();
+        if !s.lyrics_on.get_untracked() || video_id.is_empty() {
             return;
         }
+        s.lyrics.set(Rc::default());
+        s.lyrics_line.set(None);
         if self.offline {
-            self.s.lyrics.set("Lyrics need your sign-in".into());
+            s.lyrics_note.set("Lyrics need a connection".into());
             return;
         }
-        self.s.lyrics.set("Loading lyrics…".into());
-        self.lyrics_for = Some(video_id);
+        s.lyrics_note.set("Loading lyrics…".into());
+        let duration_secs = s.duration.get_untracked();
+        // The length tells versions of a song apart; it's known once the song
+        // has loaded, which comes back here.
+        if duration_secs == 0 && s.state.get_untracked() == PlaybackState::Loading {
+            return;
+        }
+        self.lyrics_for = Some(lyrics::Song {
+            video_id,
+            title: s.title.get_untracked(),
+            artist: s.artist.get_untracked(),
+            duration_secs,
+        });
         self.poll_lyrics();
     }
 
     fn poll_lyrics(&mut self) {
-        let Some(video_id) = &self.lyrics_for else {
+        let Some(song) = &self.lyrics_for else {
             return;
         };
-        let json = lyrics::lyrics_json(video_id, self.gate_status);
+        let json = lyrics::lyrics_json(song, self.gate_status);
         if json.is_empty() {
             return;
         }
         self.lyrics_for = None;
         let found: Value = serde_json::from_str(&json).unwrap_or_default();
-        let lines = found.get("lines").and_then(Value::as_array);
-        let lines: Vec<&str> = lines
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
+        let list = |key| {
+            found
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
+        let lines: Vec<String> = list("lines")
+            .filter_map(|line| line.as_str().map(str::to_string))
             .collect();
-        self.s.lyrics.set(if lines.is_empty() {
+        self.s.lyrics_note.set(if lines.is_empty() {
             "No lyrics for this song".into()
         } else {
-            let source = text(&found, "source");
-            let words = lines.join("\n");
-            if source.is_empty() {
-                words
-            } else {
-                format!("{words}\n\n{source}")
-            }
+            String::new()
         });
+        self.s.lyrics.set(Rc::new(Lyrics {
+            lines,
+            times: list("times")
+                .filter_map(|ms| Some(ms.as_u64()? as u32))
+                .collect(),
+            source: text(&found, "source"),
+        }));
+        self.advance_lyrics();
+    }
+
+    /// Light up the line being sung; returns how long it lasts.
+    pub(super) fn advance_lyrics(&mut self) -> Option<Duration> {
+        let s = self.s;
+        if !s.lyrics_on.get_untracked() {
+            return None;
+        }
+        let at = self.position_ms();
+        let (line, next) = s.lyrics.with_untracked(|lyrics| {
+            let line = lyrics.line_at(at);
+            let next = lyrics.times.get(line.map_or(0, |line| line + 1)).copied();
+            (line, next)
+        });
+        s.lyrics_line.set_if_changed(line);
+        Some(Duration::from_millis(u64::from(next? - at)))
+    }
+
+    /// Play from the start of a line of the lyrics.
+    pub fn play_from_line(&mut self, line: usize) {
+        let start = self.s.lyrics.with_untracked(|l| l.times.get(line).copied());
+        if let Some(start) = start {
+            self.seek(Duration::from_millis(u64::from(start)));
+            self.advance_lyrics();
+        }
     }
 
     // ---- Polling -------------------------------------------------------------------------

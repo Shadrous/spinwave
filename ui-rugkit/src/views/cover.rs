@@ -3,11 +3,16 @@
 use rugkit::prelude::*;
 use rugkit::Stack;
 
-use super::parts::{artwork, label, paint_art, scrolled};
+use super::parts::{artwork, label, paint_art};
 use super::Ctx;
 use crate::colors::colors;
 use crate::models;
-use crate::state::{COVER_WIDTH, GAP, TITLE_BAR};
+use crate::state::{Signals, COVER_WIDTH, GAP, TITLE_BAR};
+
+/// The pane's height: the window's, without the title bar and the margin.
+pub fn height(s: Signals) -> f64 {
+    (s.window.get().height - TITLE_BAR - GAP).max(0.0)
+}
 
 /// Shown only while a song is on the player ([`cover_shown`](crate::state::Signals::cover_shown)).
 pub fn cover_pane(cx: &Ctx) -> Stack {
@@ -35,24 +40,25 @@ pub fn cover_pane(cx: &Ctx) -> Stack {
     .radius(15.0)
     .background(c.inverse_surface)
     .visible(move || s.queue_pos.get().1 > 0 && !s.lyrics_on.get());
-    let words = text(move || s.lyrics.get())
-        .size(20.0)
+    let note = label(move || s.lyrics_note.get(), 18.0)
         .weight(FontWeight::MEDIUM)
-        .family(super::parts::text_font())
-        .color(Color::WHITE)
-        .width(COVER_WIDTH - 48.0);
+        .color(Color::WHITE);
     zstack((
         // A canvas keeps a fixed size, so size it to the pane.
-        art.width(COVER_WIDTH)
-            .height(move || (s.window.get().height - TITLE_BAR - GAP).max(0.0)),
+        art.width(COVER_WIDTH).height(move || height(s)),
         column((place,))
             .align(Align::Start)
             .justify(Justify::Start)
             .padding(12.0),
-        column((scrolled(column((words,)).padding(24.0)),))
-            .align(Align::Stretch)
-            .background(Color::rgba(0.0, 0.0, 0.0, 0.72))
-            .visible(move || s.lyrics_on.get()),
+        zstack((
+            super::lyrics::lyrics(cx),
+            column((note,))
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .visible(move || !s.lyrics_note.with(String::is_empty)),
+        ))
+        .background(Color::rgba(0.0, 0.0, 0.0, 0.72))
+        .visible(move || s.lyrics_on.get()),
     ))
     .radius(28.0)
     .background(empty)

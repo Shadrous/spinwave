@@ -54,6 +54,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     let started = Instant::now();
+    let mut canvas = rugkit::Canvas::new();
     let mut last_art = (art::version(), started);
     while started.elapsed() < ART_WAIT && last_art.1.elapsed() < ART_QUIET {
         cx.app.borrow_mut().pump();
@@ -61,6 +62,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             last_art = (art::version(), Instant::now());
             cx.s.art_version.set((last_art.0, 0));
         }
+        cx.lyrics.lay_out(&mut canvas.begin_frame(1.0), &cx.s);
+        cx.lyrics.update(&cx.s);
         window.step(1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -126,8 +129,14 @@ fn add(cx: &Ctx, extra: &str) -> Result<(), String> {
         "menu" => app.open_menu(Source::Songs, 1, 900.0, 420.0),
         "lyrics" => {
             app.toggle_lyrics();
-            let line = "A placeholder line of words\n";
-            s.lyrics.set(line.repeat(40));
+            s.lyrics_note.set(String::new());
+            s.lyrics.set(std::rc::Rc::new(crate::state::Lyrics {
+                lines: (1..=40)
+                    .map(|i| "A placeholder line of words, again ".repeat(1 + i % 2))
+                    .collect(),
+                times: (0..40u32).map(|i| i.saturating_sub(12) * 4000).collect(),
+                source: "A placeholder source".into(),
+            }));
         }
         "toast" => app.toast("Song link copied"),
         "sign-in" => {

@@ -2051,11 +2051,39 @@ impl Backend {
         crate::ytmusic::library::playlist_load_status(token.max(0) as u64)
     }
 
-    /// Lyrics for `video_id` (see `ytmusic::lyrics`): JSON, or "" while
+    /// Lyrics for the current song (see `ytmusic::lyrics`): JSON, or "" while
     /// loading (QML polls). Metadata only.
     #[qslot]
-    fn lyrics_json(&self, video_id: String) -> String {
-        crate::ytmusic::lyrics::lyrics_json(&video_id, &self.gate_status)
+    fn lyrics_json(&self) -> String {
+        // The length tells versions of a song apart; wait until it's known.
+        if self.duration <= 0 && self.playback_state == PlaybackState::Loading.as_str() {
+            return String::new();
+        }
+        let song = crate::ytmusic::lyrics::Song {
+            video_id: self.video_id.clone(),
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            duration_secs: self.duration.max(0) as u32,
+        };
+        crate::ytmusic::lyrics::lyrics_json(&song, &self.gate_status)
+    }
+
+    /// Where the song is, in milliseconds, for the timed lyrics.
+    #[qslot]
+    fn position_ms(&self) -> i32 {
+        match &self.resume_at {
+            Some((_, at)) => at.saturating_mul(1000).min(i32::MAX as u32) as i32,
+            None => self.audio.position().as_millis().min(i32::MAX as u128) as i32,
+        }
+    }
+
+    /// Play from exactly `ms` (a line of the lyrics).
+    #[qslot]
+    fn seek_to_ms(&mut self, ms: i32) {
+        self.seek_to(ms / 1000);
+        if self.resume_at.is_none() && self.playback_state == PlaybackState::Playing.as_str() {
+            self.audio.seek(std::time::Duration::from_millis(ms.max(0) as u64));
+        }
     }
 
     /// `file://` URLs of fonts shipped beside the QML (`../fonts/*.ttf` in

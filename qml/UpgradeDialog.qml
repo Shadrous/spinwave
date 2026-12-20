@@ -26,7 +26,7 @@ M3Dialog {
             horizontalAlignment: Text.AlignHCenter
         }
         Label {
-            text: qsTr("Media is never downloaded or stored; ads are never skipped.")
+            text: qsTr("Audio is never saved or exported; ads are never skipped.")
             font.pixelSize: 12
             color: Theme.onSurfaceVariant
             Layout.fillWidth: true

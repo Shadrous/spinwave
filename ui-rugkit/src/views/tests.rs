@@ -12,7 +12,7 @@ use crate::controller::Controller;
 use crate::models::Track;
 use crate::state::{Card, CardKind, PageInfo, Screen};
 
-fn app() -> (Ctx, Harness) {
+pub(super) fn app() -> (Ctx, Harness) {
     let size = Size::new(1200.0, 1000.0);
     let cx = Ctx::new(Rc::new(RefCell::new(Controller::new())));
     cx.app.borrow_mut().set_offline(false);

@@ -24,8 +24,8 @@ pub const YTMUSIC_URL: &str = "https://music.youtube.com";
 
 /// Short legal notice for sign-in / upgrade surfaces.
 pub const LEGAL_NOTICE: &str = "Uses the YouTube Music InnerTube API via ytmusic-rs. \
-    Media bytes are never downloaded, stored, or exported, and ads are never \
-    stripped or skipped. See the YouTube Terms of Service for details.";
+    Audio is held in memory only while its song plays, never saved or exported, \
+    and ads are never stripped or skipped. See the YouTube Terms of Service for details.";
 
 fn tos_suffix() -> String {
     format!("See {YOUTUBE_TERMS_URL}.")

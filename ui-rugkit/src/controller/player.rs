@@ -205,14 +205,19 @@ impl Controller {
         self.recent_plays.insert(0, track(&pending.item));
         self.recent_plays.truncate(RECENT_PLAYS);
         self.refresh_history();
+        let mut unknown = false;
         batch(|| {
             if let Some(duration) = ticket.duration_secs().filter(|d| *d > 0) {
+                unknown = self.s.duration.get_untracked() == 0;
                 self.s.duration.set(duration);
             }
             self.s.playing.set(true);
             self.s.state.set(PlaybackState::Playing);
         });
         self.refresh_queue_view();
+        if unknown {
+            self.load_lyrics();
+        }
         self.prefetch_next();
         self.sync_media(true);
         // Quitting from the Dock ends the process without a word, so don't
@@ -299,12 +304,12 @@ impl Controller {
     /// Past the first 3 s restart the song; otherwise step back.
     pub fn prev(&mut self) {
         if self.s.position.get_untracked() > 3 {
-            self.seek(0);
+            self.seek(Duration::ZERO);
             return;
         }
         match self.queue.prev() {
             Some(item) => self.request(item),
-            None => self.seek(0),
+            None => self.seek(Duration::ZERO),
         }
     }
 
@@ -327,17 +332,20 @@ impl Controller {
     /// Seek to `fraction` (0..1) of the song.
     pub fn seek_fraction(&mut self, fraction: f64) {
         let duration = self.s.duration.get_untracked();
-        self.seek((f64::from(duration) * fraction.clamp(0.0, 1.0)).round() as u32);
+        let secs = (f64::from(duration) * fraction.clamp(0.0, 1.0)).round();
+        self.seek(Duration::from_secs_f64(secs));
     }
 
-    fn seek(&mut self, secs: u32) {
+    pub(super) fn seek(&mut self, to: Duration) {
         // Stop short of the end, so aiming for the last seconds doesn't skip
         // the song.
-        let secs = secs.min(self.s.duration.get_untracked().saturating_sub(2));
+        let last = self.s.duration.get_untracked().saturating_sub(2);
+        let to = to.min(Duration::from_secs(u64::from(last)));
+        let secs = to.as_secs() as u32;
         if let Some((_, at)) = self.resume_at.as_mut() {
             *at = secs;
         } else if self.s.state.get_untracked() == PlaybackState::Playing {
-            self.audio.seek(Duration::from_secs(u64::from(secs)));
+            self.audio.seek(to);
         } else {
             return;
         }
@@ -358,6 +366,18 @@ impl Controller {
         });
         self.refresh_queue_view();
         self.sync_media(true);
+    }
+
+    /// Where the song is, in milliseconds.
+    pub(super) fn position_ms(&self) -> u32 {
+        if let Some(started) = self.simulated {
+            let duration = u128::from(self.s.duration.get_untracked().max(1)) * 1000;
+            return (started.elapsed().as_millis() % duration) as u32;
+        }
+        match &self.resume_at {
+            Some((_, at)) => at.saturating_mul(1000),
+            None => self.audio.position().as_millis() as u32,
+        }
     }
 
     pub(super) fn advance_position(&mut self) {
@@ -566,7 +586,7 @@ impl Controller {
                     self.seek_by(direction, by.as_secs().min(3600) as u32);
                 }
                 Event::SetPosition(position) => {
-                    self.seek(position.0.as_secs().min(u64::from(u32::MAX)) as u32);
+                    self.seek(position.0);
                 }
                 Event::SetVolume(volume) => self.s.volume.set(volume.clamp(0.0, 1.0)),
                 _ => {}
@@ -575,10 +595,11 @@ impl Controller {
     }
 
     fn seek_by(&mut self, direction: SeekDirection, secs: u32) {
-        let position = self.s.position.get_untracked();
+        let position = Duration::from_millis(u64::from(self.position_ms()));
+        let by = Duration::from_secs(u64::from(secs));
         self.seek(match direction {
-            SeekDirection::Forward => position.saturating_add(secs),
-            SeekDirection::Backward => position.saturating_sub(secs),
+            SeekDirection::Forward => position.saturating_add(by),
+            SeekDirection::Backward => position.saturating_sub(by),
         });
     }
 }

@@ -18,7 +18,7 @@ Rust under the hood, a Qt Quick UI in Material 3 Expressive on top.
 - **Picks up where you left off.** Close the app mid-song and it reopens on the same queue, paused at the same second. The song is already loaded and seeked in the background, so Play starts instantly. Both behaviours can be switched off in Settings.
 - **Handles big playlists.** Playlists load page by page as you scroll, and the list is virtualized, so even a fully loaded playlist with thousands of songs only draws the rows on screen.
 - **Better search.** Merges the signed-in and guest Songs results, then ranks by how well the title matches and by play count. So "Hello" finds Adele first.
-- **Lyrics.** Tap the mic button and the art pane turns into the song's lyrics over a blurred, tinted cover, whenever YouTube Music has them.
+- **Lyrics.** Tap the mic button and the art pane turns into the song's lyrics over a blurred, tinted cover. Timed lyrics follow the song line by line, and clicking a line plays from there.
 - **Your YouTube likes.** Hearts come from your Liked Music, and liking a song here likes it on YouTube Music too.
 - **Works with your OS media controls.** Spinwave integrates with MPRIS on Linux, Windows media controls and Now Playing on macOS.
 - **Low-performance mode.** One switch in Settings turns off animations and next-song preloading, and draws without the graphics card, for older or busy machines.
@@ -40,6 +40,7 @@ Rust under the hood, a Qt Quick UI in Material 3 Expressive on top.
 - **Requires YouTube Music Premium.** Playback is gated on a verified Premium account. The app never removes, skips or blocks ads.
 - **Streams only.** Nothing is downloaded, saved or exported. Stream URLs live in memory only and are never logged or written to disk.
 - **Secrets stay in your OS keyring.** Sign-in happens in a separate browser window, so your password never touches the app. The resulting session cookie goes straight to the system keyring, and logs are redacted.
+- **Lyrics come from [LRCLIB](https://lrclib.net)**, a free, open lyrics database, or else from YouTube Music. Opening the lyrics sends the song's title, artist and length to LRCLIB, and nothing about you or your account.
 - **Cache is metadata only.** It holds titles, ids and artwork links. On macOS the cache lives in `~/Library/Caches/spinwave/` and settings live in `~/Library/Application Support/spinwave/`.
 
 This is an unofficial client and is not affiliated with or endorsed by Google or YouTube.

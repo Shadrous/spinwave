@@ -3,6 +3,7 @@
 
 mod cover;
 mod library;
+mod lyrics;
 mod overlays;
 mod page;
 mod parts;
@@ -36,6 +37,7 @@ pub struct Ctx {
     pub pointer: Rc<Cell<Point>>,
     /// Set while painting when the open playlist is scrolled near its end.
     pub near_end: Rc<Cell<bool>>,
+    pub lyrics: Rc<lyrics::Follow>,
     /// The search field's text.
     query: Signal<String>,
 }
@@ -48,6 +50,7 @@ impl Ctx {
             s,
             pointer: Rc::new(Cell::new(Point::ZERO)),
             near_end: Rc::new(Cell::new(false)),
+            lyrics: Rc::default(),
             query: signal(String::new()),
         }
     }

@@ -77,26 +77,32 @@ fn worker(name: &str, post: &Post, work: impl FnOnce(Post) + Send + 'static) -> 
 }
 
 /// Wakes the window at an interval; its thread sleeps while the interval is 0.
+/// A new interval counts from when it's set and isn't a wake by itself.
 struct Ticker {
     every_ms: Arc<AtomicU64>,
     thread: Thread,
 }
 
 impl Ticker {
-    fn start(wake: WakeHandle) -> Option<Self> {
+    fn start(wake: impl Fn() + Send + 'static) -> Option<Self> {
         let every_ms = Arc::new(AtomicU64::new(0));
         let interval = Arc::clone(&every_ms);
         let handle = std::thread::Builder::new()
             .name("tick".into())
             .spawn(move || loop {
-                match interval.load(Ordering::Relaxed) {
-                    0 => std::thread::park(),
-                    ms => {
-                        std::thread::park_timeout(Duration::from_millis(ms));
-                        if interval.load(Ordering::Relaxed) != 0 {
-                            wake.wake();
-                        }
+                let ms = interval.load(Ordering::Relaxed);
+                if ms == 0 {
+                    std::thread::park();
+                    continue;
+                }
+                let due = Instant::now() + Duration::from_millis(ms);
+                while interval.load(Ordering::Relaxed) == ms {
+                    let left = due.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        wake();
+                        break;
                     }
+                    std::thread::park_timeout(left);
                 }
             })
             .ok()?;
@@ -158,7 +164,7 @@ pub struct Controller {
     /// Where Back returns to from a playlist or page.
     came_from: Screen,
     /// Song whose lyrics are still loading.
-    lyrics_for: Option<String>,
+    lyrics_for: Option<crate::ytmusic::lyrics::Song>,
 
     // Account actions (account.rs).
     liked: HashSet<String>,
@@ -248,7 +254,10 @@ impl Controller {
 
     /// Hook up the window's wake handle, then restore the session and queue.
     pub fn attach(&mut self, wake: WakeHandle) {
-        self.ticker = Ticker::start(wake.clone());
+        self.ticker = {
+            let wake = wake.clone();
+            Ticker::start(move || wake.wake())
+        };
         self.post.wake = Some(wake.clone());
         if self.offline {
             self.show_offline();
@@ -287,18 +296,24 @@ impl Controller {
         self.poll_media_keys();
         self.apply_settings();
         self.advance_position();
+        let next_line = self.advance_lyrics();
         if self.toast_until.is_some_and(|t| Instant::now() >= t) {
             self.toast_until = None;
             self.s.toast.set(String::new());
         }
-        self.schedule_ticks();
+        self.schedule_ticks(next_line);
     }
 
-    fn schedule_ticks(&self) {
+    /// Plan the next wake; `next_line`: how long until the next line of the
+    /// lyrics.
+    fn schedule_ticks(&self, next_line: Option<Duration>) {
         let Some(ticker) = &self.ticker else { return };
         ticker.set(if self.lists_loading() {
             POLL_MS
-        } else if self.s.playing.get_untracked() || self.toast_until.is_some() {
+        } else if self.s.playing.get_untracked() {
+            let next_line = next_line.map_or(TICK_MS, |due| due.as_millis() as u64 + 1);
+            next_line.clamp(10, TICK_MS)
+        } else if self.toast_until.is_some() {
             TICK_MS
         } else {
             0
@@ -339,5 +354,34 @@ impl Drop for Controller {
     fn drop(&mut self) {
         self.save_queue();
         self.cancel_sign_in();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_the_tickers_plan_is_not_a_wake() {
+        let wakes = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&wakes);
+        let ticker = Ticker::start(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        })
+        .unwrap();
+        for ms in (500..600).rev() {
+            ticker.set(ms);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        ticker.set(20);
+        std::thread::sleep(Duration::from_millis(210));
+        let ticks = wakes.load(Ordering::Relaxed);
+        assert!((4..=10).contains(&ticks), "{ticks} ticks");
+        ticker.set(0);
+        std::thread::sleep(Duration::from_millis(30));
+        let ticks = wakes.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(wakes.load(Ordering::Relaxed), ticks);
     }
 }
