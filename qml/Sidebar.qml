@@ -18,18 +18,14 @@ Item {
         anchors.bottomMargin: 8
         spacing: 12
 
-        Rectangle {
+        Image {
             Layout.alignment: Qt.AlignHCenter
             Layout.bottomMargin: 16
-            width: 56; height: 56; radius: 16
-            color: Theme.primaryContainer
-            Icon {
-                anchors.centerIn: parent
-                name: "graphic_eq"
-                filled: true
-                size: 28
-                color: Theme.onPrimaryContainer
-            }
+            Layout.preferredWidth: 56
+            Layout.preferredHeight: 56
+            source: "logo.png"
+            smooth: true
+            mipmap: true
         }
 
         Repeater {

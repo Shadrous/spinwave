@@ -57,7 +57,7 @@ fn logo() -> CanvasView {
     };
     let (spin, s) = (turns(2..5), turns(0..2));
     canvas(move |p, rect| {
-        p.fill_rect(rect, 14.0, hex("#3d7bff"));
+        p.fill_rect(rect, 14.0, hex("#0d1330"));
         p.with_clip(rect, 14.0, |p| {
             let scale = rect.width() / 240.0;
             let (sin, cos) = 18f64.to_radians().sin_cos();
@@ -67,7 +67,7 @@ fn logo() -> CanvasView {
             }
             .then(Transform::translate(Vec2::new(x, y)));
             p.with_transform(unit, |p| {
-                p.stroke_path(&spin, GROOVE, hex("#6699ff"));
+                p.stroke_path(&spin, GROOVE, hex("#2a4fb5"));
                 p.stroke_path(&s, GROOVE, Color::WHITE);
             });
         });
