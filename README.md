@@ -94,6 +94,10 @@ target/release/spinwave-rugkit   # --offline: cached rows only, no keyring acces
 
 Playback uses YouTube's InnerTube player API. Audio is fetched in 128 KiB ranges and held in memory only, while its song plays; `symphonia` decodes it and `cpal` plays it.
 
+## To do
+
+- **Run the rugkit app on Windows and Linux.** rugkit only opens windows on macOS so far. Spinwave supports macOS, Windows and Linux, so the Qt app stays until the rugkit app runs on all three. Then it replaces the Qt app, and the packages for every system are built from it.
+
 ## License
 
 [MIT](LICENSE). Spinwave uses Qt and qtbridge under the LGPL-3.0; packaged
