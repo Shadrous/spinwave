@@ -25,8 +25,7 @@ use rugkit::WakeHandle;
 
 use crate::media_controls::Media;
 use crate::models::Track;
-use crate::playback::backend::AudioBackend;
-use crate::playback::lean::LeanBackend;
+use crate::playback::audio::AudioPlayer;
 use crate::playback::queue::Queue;
 use crate::prefs::Prefs;
 use crate::premium_gate::PremiumGate;
@@ -139,9 +138,10 @@ pub struct Controller {
 
     // Playback (player.rs).
     queue: Queue,
-    audio: LeanBackend,
+    audio: AudioPlayer,
     stream_token: u64,
     pending: Option<player::Pending>,
+    retry: crate::playback::Retry,
     /// Playlist the queue came from; empty when it isn't one.
     source_playlist: String,
     /// A restored song and the second it continues from, until it's played.
@@ -212,9 +212,10 @@ impl Controller {
             rechecking: false,
             sign_in_window: None,
             queue: Queue::new(),
-            audio: LeanBackend::new(),
+            audio: AudioPlayer::new(),
             stream_token: 0,
             pending: None,
+            retry: crate::playback::Retry::default(),
             source_playlist: String::new(),
             resume_at: None,
             recent_plays: Vec::new(),

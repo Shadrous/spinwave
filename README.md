@@ -91,7 +91,7 @@ target/release/spinwave-rugkit   # --offline: cached rows only, no keyring acces
 ./bundle-macos.sh target/app      # or package it as "Spinwave Rugkit.app"
 ```
 
-Playback uses YouTube's InnerTube player API. Audio is fetched in 256 KiB ranges, held in memory only and decoded by `rodio`.
+Playback uses YouTube's InnerTube player API. Audio is fetched in 128 KiB ranges and held in memory only, while its song plays; `symphonia` decodes it and `cpal` plays it.
 
 ## License
 

@@ -1,6 +1,6 @@
 //! QML-bound playback snapshot + radio refill page size. The engine itself
 //! lives on the `Backend` singleton (`src/main.rs`): request/poll workers,
-//! rodio via [`AudioBackend`](super::backend::AudioBackend), and the
+//! sound via [`AudioPlayer`](super::audio::AudioPlayer), and the
 //! [`Queue`](super::queue::Queue).
 
 use super::PlaybackState;

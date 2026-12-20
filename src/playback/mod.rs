@@ -18,19 +18,20 @@
 //!   milestone (see `crate::legal`).
 //!
 //! Wiring: the `Backend` singleton (`src/main.rs`) runs [`LiveUrlSource`]
-//! on worker threads and hands tickets to `backend::RodioBackend`.
+//! on worker threads and hands tickets to [`audio::AudioPlayer`].
 
-pub mod backend;
+pub mod audio;
 mod decode;
-// The rugkit prototype (ui-rugkit) plays through this; the Qt app still uses RodioBackend.
-#[cfg_attr(spinwave_qt, allow(dead_code))]
-pub mod lean;
+mod mp4;
 pub mod player;
 pub mod queue;
+mod resample;
+mod stream;
 
 use bytes::Bytes;
 use crate::premium_gate::{GateStatus, PremiumGate};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Why playback did not start / continue. Carries NO URLs, secrets, or
@@ -57,7 +58,7 @@ impl std::fmt::Display for PlaybackError {
             Self::LoggedOut => write!(f, "not logged in"),
             Self::UpgradeRequired => write!(f, "YouTube Music Premium is required"),
             Self::Transport => write!(f, "playback request failed"),
-            Self::ExpiredUrl => write!(f, "stream expired"),
+            Self::ExpiredUrl => write!(f, "YouTube stopped serving this song"),
             Self::NoTrack => write!(f, "nothing to play"),
             Self::BackendUnavailable => write!(f, "no audio output available"),
         }
@@ -116,7 +117,7 @@ pub struct StreamTicket {
     /// Track length from the player response (`videoDetails.lengthSeconds` or
     /// the first format's `approxDurationMs`), when the response carries it.
     duration_secs: Option<u32>,
-    /// First ranged chunk fetched on the worker, so rodio's decoder probe
+    /// First ranged chunk fetched on the worker, so the decoder's first read
     /// never blocks the UI thread. Memory-only; dies with the ticket.
     prefetched: Bytes,
 }
@@ -161,6 +162,11 @@ impl StreamTicket {
         &self.user_agent
     }
 
+    /// Whether the guest player handed this out (see [`guest_ticket`]).
+    fn is_guest(&self) -> bool {
+        self.user_agent == crate::auth::http::VISIONOS_UA
+    }
+
     /// Player-reported track length, when available.
     pub fn duration_secs(&self) -> Option<u32> {
         self.duration_secs
@@ -179,9 +185,8 @@ impl StreamTicket {
 /// First ranged chunk size prefetched on the playback worker.
 const PREFETCH_BYTES: u64 = 256 * 1024;
 
-/// Fetch the first chunk into the ticket so `Decoder::new` reads memory, not
-/// the network, on the UI thread. Failure is silent: playback falls back to
-/// ranged reads exactly as before.
+/// Fetch the first chunk into the ticket, so the song starts without waiting
+/// for it. Failure is silent: the song's loader asks again.
 async fn prefetch_ticket(ticket: &mut StreamTicket) {
     let Ok(client) = reqwest::Client::builder()
         .user_agent(ticket.user_agent())
@@ -231,6 +236,33 @@ pub fn cached_ticket(video_id: &str) -> Option<StreamTicket> {
             None
         }
         None => None,
+    }
+}
+
+/// Drop a ticket whose stream failed, so the next fetch gets a new one.
+pub fn forget_ticket(video_id: &str) {
+    if let Ok(mut cache) = ticket_cache().lock() {
+        cache.remove(video_id);
+    }
+}
+
+/// Decides whether a song that broke off is worth a new ticket: once for each
+/// place it breaks off at.
+#[derive(Default)]
+pub struct Retry(Option<(String, u32)>);
+
+impl Retry {
+    /// `video_id` broke off at `position` (seconds). True to load it again.
+    pub fn again(&mut self, video_id: &str, position: u32) -> bool {
+        forget_ticket(video_id);
+        let stuck = self
+            .0
+            .take()
+            .is_some_and(|(id, at)| id == video_id && at.abs_diff(position) < 10);
+        if !stuck {
+            self.0 = Some((video_id.to_string(), position));
+        }
+        !stuck
     }
 }
 
@@ -312,7 +344,7 @@ pub fn classify_stream_status(status: u16) -> Result<(), PlaybackError> {
 /// Pick the best audio-only URL from a `player` (`get_song`) response,
 /// reading `streamingData` IN MEMORY ONLY. The response value (and every
 /// URL not picked) is dropped with the call — nothing is logged, persisted,
-/// or cached. Prefers `audio/mp4` (rodio-decodable), then highest bitrate.
+/// or cached. Prefers `audio/mp4` (which this app decodes), then highest bitrate.
 pub fn pick_audio_url(player_json: &serde_json::Value) -> Option<String> {
     let streaming = player_json.get("streamingData")?;
     let mut candidates: Vec<(&str, &str, u64)> = Vec::new();
@@ -405,6 +437,45 @@ async fn signature_timestamp(yt: &ytmusicapi::YTMusic) -> Option<i64> {
     }
 }
 
+/// A ticket from the guest VISIONOS player: already-addressable audio URLs
+/// (no `n` ciphering, no cookies). The media edge is sent the same UA the URL
+/// was minted for. `None` when the guest isn't offered the song.
+async fn guest_ticket(video_id: &str) -> Option<StreamTicket> {
+    let response = crate::auth::http::visionos_guest_player(video_id).await?;
+    let url = pick_audio_url(&response)?;
+    let ticket = StreamTicket::with_user_agent(video_id, &url, crate::auth::http::VISIONOS_UA)?;
+    Some(ticket.with_duration(player_duration_secs(&response)))
+}
+
+/// YouTube serves some guests only the first megabyte of each song. That goes
+/// for the whole run, so from then on the account's own player comes first.
+static GUEST_LIMITED: AtomicBool = AtomicBool::new(false);
+
+fn guest_is_limited() {
+    GUEST_LIMITED.store(true, Ordering::Relaxed);
+    if let Ok(mut cache) = ticket_cache().lock() {
+        cache.retain(|_, (_, ticket)| !ticket.is_guest());
+    }
+}
+
+/// A ticket from the signed-in account's own player.
+async fn account_ticket(yt: &ytmusicapi::YTMusic, video_id: &str) -> Result<StreamTicket, PlaybackError> {
+    let signature = signature_timestamp(yt).await;
+    let player = yt
+        .get_song(video_id, signature)
+        .await
+        .map_err(|_| PlaybackError::Transport)?;
+    let url = pick_audio_url(&player).ok_or(PlaybackError::Transport)?;
+    let ticket = StreamTicket::new(video_id, &url).ok_or(PlaybackError::Transport)?;
+    Ok(ticket.with_duration(player_duration_secs(&player)))
+}
+
+/// A new address for a song that's already playing.
+async fn renew_guest_url(video_id: &str) -> Option<String> {
+    forget_ticket(video_id);
+    Some(guest_ticket(video_id).await?.url)
+}
+
 impl PlaybackUrlSource for LiveUrlSource<'_> {
     async fn fetch_url(&self, video_id: &str) -> Result<StreamTicket, PlaybackError> {
         check_playback_gate(self.gate)?;
@@ -414,43 +485,22 @@ impl PlaybackUrlSource for LiveUrlSource<'_> {
         if let Some(ticket) = cached_ticket(video_id) {
             return Ok(ticket);
         }
-        // Primary: the guest VISIONOS player returns already-addressable
-        // audio URLs (no `n` ciphering, no cookies). The media edge is sent
-        // the same UA the URL was minted for.
-        if let Some(response) = crate::auth::http::visionos_guest_player(video_id).await {
-            if let Some(url) = pick_audio_url(&response) {
-                let duration = player_duration_secs(&response);
-                if let Some(ticket) = StreamTicket::with_user_agent(
-                    video_id,
-                    &url,
-                    crate::auth::http::VISIONOS_UA,
-                ) {
-                    let mut ticket = ticket.with_duration(duration);
-                    prefetch_ticket(&mut ticket).await;
-                    remember_ticket(&ticket);
-                    return Ok(ticket);
-                }
+        // The guest first: some songs are offered only to the account, though,
+        // and some guests don't get whole songs.
+        let mut ticket = if GUEST_LIMITED.load(Ordering::Relaxed) {
+            match account_ticket(self.yt, video_id).await {
+                Ok(ticket) => ticket,
+                Err(error) => guest_ticket(video_id).await.ok_or(error)?,
             }
-        }
-        // Fallback: signed WEB_REMIX player. Some tracks are not offered to
-        // the guest client; this path stays gate-checked and fail-closed.
-        let signature = signature_timestamp(self.yt).await;
-        let player = self
-            .yt
-            .get_song(video_id, signature)
-            .await
-            .map_err(|_| PlaybackError::Transport)?;
-        let url = pick_audio_url(&player).ok_or(PlaybackError::Transport)?;
-        let duration = player_duration_secs(&player);
-        if let Some(mut ticket) = StreamTicket::new(video_id, &url)
-            .map(|ticket| ticket.with_duration(duration))
-        {
-            prefetch_ticket(&mut ticket).await;
-            remember_ticket(&ticket);
-            Ok(ticket)
         } else {
-            Err(PlaybackError::Transport)
-        }
+            match guest_ticket(video_id).await {
+                Some(ticket) => ticket,
+                None => account_ticket(self.yt, video_id).await?,
+            }
+        };
+        prefetch_ticket(&mut ticket).await;
+        remember_ticket(&ticket);
+        Ok(ticket)
     }
 
     async fn refill_tracks(
@@ -479,6 +529,16 @@ impl PlaybackUrlSource for LiveUrlSource<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_that_breaks_off_is_retried_once_per_place() {
+        let mut retry = Retry::default();
+        assert!(retry.again("a", 60));
+        assert!(!retry.again("a", 61), "stuck at the same place");
+        assert!(retry.again("a", 60), "a later try by hand starts over");
+        assert!(retry.again("a", 120), "it got further");
+        assert!(retry.again("b", 120));
+    }
     use crate::premium_gate::{Playability, PremiumSignals};
     use std::time::SystemTime;
 
@@ -581,7 +641,7 @@ mod tests {
                 ]
             }
         });
-        // mp4 preferred over higher-bitrate opus (rodio-decodable first).
+        // mp4 preferred over higher-bitrate opus (decodable first).
         assert_eq!(
             pick_audio_url(&player).as_deref(),
             Some("https://mock.invalid/m4a")

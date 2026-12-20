@@ -20,7 +20,7 @@ mod ytmusic;
 use models::{AlbumModel, ArtistModel, PlaylistModel, TrackModel};
 use playback::PlaybackState;
 use playback::PlaybackUrlSource;
-use playback::backend::{AudioBackend, RodioBackend};
+use playback::audio::AudioPlayer;
 use playback::player::PlaybackSnapshot;
 use playback::queue::{Queue, QueueItem};
 
@@ -88,6 +88,7 @@ pub struct Backend {
     low_performance: bool,
     // Restored track not started yet: (video id, second to seek to on Play).
     resume_at: Option<(String, u32)>,
+    retry: crate::playback::Retry,
     // OS media controls (MPRIS/SMTC); `None` until launch or if unavailable.
     media: Option<crate::media_controls::Media>,
     // Queue model (see `crate::playback::queue`): transport slots drive
@@ -96,14 +97,14 @@ pub struct Backend {
     // `play_queue`, radio/autoplay refill) seeds current/next from real
     // data only. Mock rows stay offline-test-only (see `crate::models`).
     queue: Queue,
-    // Live audio engine: rodio default (lazy sink — construction is
-    // side-effect free, see `crate::playback::backend`). `play_queue` /
+    // Live audio engine (the device opens with the first song, so
+    // construction is side-effect free, see `crate::playback::audio`). `play_queue` /
     // `next` / `prev` start short-lived stream tickets here (in-memory
     // only, never logged/persisted); `toggle_play` pauses/resumes.
-    audio: RodioBackend,
+    audio: AudioPlayer,
     // Async playback request: URL fetch + radio refill run on a worker
     // thread (no UI freeze); QML polls `poll_playback` and the ticket is
-    // handed to rodio on this thread. `playback_token` supersedes stale
+    // handed to the player on this thread. `playback_token` supersedes stale
     // workers; the mutex slot carries no secrets beyond the short-lived
     // in-memory ticket (never logged/persisted).
     playback_token: u64,
@@ -249,8 +250,6 @@ struct PendingPlayback {
 /// Worker result: a short-lived ticket + radio refill, or a fail-closed error.
 /// The ticket lives only in memory and is dropped after `play_stream`.
 struct PlaybackLoad {
-    // Stream opened + seeked on the worker when `start_at > 0`.
-    prepared: Option<crate::playback::backend::PreparedStream>,
     token: u64,
     ticket: Option<crate::playback::StreamTicket>,
     refill: Vec<QueueItem>,
@@ -289,9 +288,10 @@ impl Default for Backend {
             resume_position: prefs.resume_position,
             low_performance: prefs.low_performance,
             resume_at: None,
+            retry: crate::playback::Retry::default(),
             media: None,
             queue: Queue::new(),
-            audio: RodioBackend::new(),
+            audio: AudioPlayer::new(),
             playback_token: 0,
             pending_playback: None,
             playback_load: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -536,7 +536,7 @@ impl Backend {
 
     /// Request playback WITHOUT blocking the UI. The URL fetch and radio
     /// refill run on a worker thread; QML polls [`Backend::poll_playback`],
-    /// and rodio receives the ticket on the UI thread. Stale workers are
+    /// and the player receives the ticket on the UI thread. Stale workers are
     /// superseded by the token and their tickets are dropped unread.
     fn request_playback(
         &mut self,
@@ -591,7 +591,7 @@ impl Backend {
         self.playback_state = PlaybackState::Loading.as_str().to_string();
         self.error_message.clear();
         self.refresh_queue_view();
-        if !self.spawn_playback_load(token, video_id, start_at) {
+        if !self.spawn_playback_load(token, video_id) {
             self.pending_playback = None;
             let msg = crate::playback::PlaybackError::Transport.to_string();
             self.apply_error_block(title, artist, &msg);
@@ -599,8 +599,8 @@ impl Backend {
         self.emit_playback_props();
     }
 
-    /// Launch warm-up: fetch, open and seek the restored song on a worker
-    /// and leave it loaded but paused, so Play just unpauses. The restored
+    /// Launch warm-up: fetch the restored song and leave it loaded but
+    /// paused at its saved second, so Play just unpauses. The restored
     /// UI is untouched; any failure silently leaves the normal Play path.
     fn prepare_resumed(&mut self) {
         if self.low_performance {
@@ -620,15 +620,14 @@ impl Backend {
             start_at,
             prepare: true,
         });
-        if !self.spawn_playback_load(token, &video_id, start_at) {
+        if !self.spawn_playback_load(token, &video_id) {
             self.pending_playback = None;
         }
     }
 
-    /// The playback worker: ticket (+ radio refill, + the opened, seeked
-    /// stream when `start_at > 0`) pushed to `playback_load` for
+    /// The playback worker: ticket (+ radio refill) pushed to `playback_load` for
     /// [`Backend::poll_playback`]. `false` if the thread didn't start.
-    fn spawn_playback_load(&self, token: u64, video_id: &str, start_at: u32) -> bool {
+    fn spawn_playback_load(&self, token: u64, video_id: &str) -> bool {
         if let Ok(mut slot) = self.playback_load.lock() {
             slot.clear();
         }
@@ -672,23 +671,17 @@ impl Backend {
                     } else {
                         Vec::new()
                     };
-                    // Seeking reads several ranges; do it here, not on the UI thread.
-                    let prepared = (start_at > 0)
-                        .then(|| crate::playback::backend::open_prepared(&ticket, start_at).ok())
-                        .flatten();
-                    Ok((ticket, refill, prepared))
+                    Ok((ticket, refill))
                 })();
                 if let Ok(mut slot) = slot.lock() {
                     slot.push(match outcome {
-                        Ok((ticket, refill, prepared)) => PlaybackLoad {
-                            prepared,
+                        Ok((ticket, refill)) => PlaybackLoad {
                             token,
                             ticket: Some(ticket),
                             refill,
                             error: None,
                         },
                         Err(error) => PlaybackLoad {
-                            prepared: None,
                             token,
                             ticket: None,
                             refill: Vec::new(),
@@ -1313,7 +1306,7 @@ impl Backend {
     #[qslot]
     fn toggle_play(&mut self) {
         // The stream ticket is still loading; transport is intentionally
-        // inert until rodio is holding a playable stream.
+        // inert until the player holds a song.
         if self.playback_state == PlaybackState::Loading.as_str() {
             return;
         }
@@ -2155,7 +2148,7 @@ impl Backend {
             return;
         }
         if clamped != self.position {
-            self.audio.seek(clamped as u32);
+            self.audio.seek(std::time::Duration::from_secs(clamped as u64));
             self.position = clamped;
             self.position_changed();
             self.sync_media(true);
@@ -2173,6 +2166,22 @@ impl Backend {
         if self.session_rechecking {
             self.poll_session();
         }
+        let error = if self.is_playing { self.audio.take_error() } else { None };
+        if let Some(error) = error {
+            // Broken off: go on from the same second with a new ticket.
+            let at = self.position.max(0) as u32;
+            let again = self.retry.again(&self.video_id, at);
+            if let Some(item) = self.queue.current().cloned().filter(|_| again) {
+                self.resume_at = Some((item.video_id.clone(), at));
+                self.play_or_stop(Some(item));
+                return;
+            }
+            let (title, artist) = (self.title.clone(), self.artist.clone());
+            self.audio.stop();
+            self.apply_error_block(&title, &artist, &playback_error_message(error));
+            self.emit_playback_props();
+            return;
+        }
         if self.is_playing && self.audio.is_finished() {
             let item = self.queue.advance();
             self.play_or_stop(item);
@@ -2185,7 +2194,7 @@ impl Backend {
         if self.resume_at.is_some() {
             return;
         }
-        let measured = self.audio.position_secs().min(i32::MAX as u32) as i32;
+        let measured = self.audio.position().as_secs().min(i32::MAX as u64) as i32;
         let next = if self.duration > 0 { measured.min(self.duration) } else { measured };
         if next != self.position {
             self.position = next;
@@ -2215,7 +2224,7 @@ impl Backend {
     }
 
     /// Poll the background playback load. `"loading"` while the worker runs,
-    /// `"ok"` once rodio is playing, `"error"` after a fail-closed failure,
+    /// `"ok"` once it's playing, `"error"` after a fail-closed failure,
     /// `"idle"` when nothing is pending. QML polls this while
     /// `playbackState === "loading"`.
     #[qslot]
@@ -2264,15 +2273,8 @@ impl Backend {
             self.emit_playback_props();
             return "error".to_string();
         }
-        let started = match load.prepared {
-            Some(prepared) => self.audio.play_prepared(prepared, false),
-            None => self.audio.play_stream(&ticket).map(|()| {
-                // Fallback when the worker couldn't pre-seek: seek here.
-                if pending.start_at > 0 {
-                    self.audio.seek(pending.start_at);
-                }
-            }),
-        };
+        let start_at = std::time::Duration::from_secs(u64::from(pending.start_at));
+        let started = self.audio.play(&ticket, start_at, false);
         if let Err(error) = started {
             let msg = playback_error_message(error);
             self.apply_error_block(&pending.title, &pending.artist, &msg);
@@ -2286,7 +2288,7 @@ impl Backend {
         if duration > 0 {
             self.duration = duration.min(i32::MAX as u32) as i32;
         }
-        self.position = self.audio.position_secs().min(i32::MAX as u32) as i32;
+        self.position = self.audio.position().as_secs().min(i32::MAX as u64) as i32;
         self.is_playing = true;
         self.playback_state = PlaybackState::Playing.as_str().to_string();
         self.error_message.clear();
@@ -2322,9 +2324,10 @@ impl Backend {
         let ok = still_restored
             && load.error.is_none()
             && crate::playback::check_playback_gate(&self.gate).is_ok()
-            && load
-                .prepared
-                .is_some_and(|prepared| self.audio.play_prepared(prepared, true).is_ok());
+            && load.ticket.as_ref().is_some_and(|ticket| {
+                let at = std::time::Duration::from_secs(u64::from(pending.start_at));
+                self.audio.play(ticket, at, true).is_ok()
+            });
         if !ok {
             return "idle".to_string();
         }

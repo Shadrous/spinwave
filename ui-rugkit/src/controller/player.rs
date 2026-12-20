@@ -1,13 +1,13 @@
 //! Playback and the queue.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use rugkit::batch;
 
 use super::{client, worker, Controller, Done};
 use crate::media_controls::{Event, NowPlaying, SeekDirection};
 use crate::models::Track;
-use crate::playback::backend::AudioBackend;
 use crate::playback::queue::{LoopMode, Queue, QueueItem};
 use crate::playback::{PlaybackError, PlaybackState, PlaybackUrlSource, StreamTicket};
 use crate::state::{Rows, Source};
@@ -188,7 +188,8 @@ impl Controller {
         // A gate change while the worker ran must still fail closed.
         let started = load.ticket.and_then(|ticket| {
             crate::playback::check_playback_gate(&self.gate)?;
-            self.audio.play_stream(&ticket)?;
+            let at = Duration::from_secs(u64::from(pending.start_at));
+            self.audio.play(&ticket, at, false)?;
             Ok(ticket)
         });
         let ticket = match started {
@@ -198,9 +199,6 @@ impl Controller {
                 return;
             }
         };
-        if pending.start_at > 0 {
-            self.audio.seek(pending.start_at);
-        }
         self.queue.refill(load.refill);
         self.recent_plays
             .retain(|t| t.video_id != pending.item.video_id);
@@ -339,7 +337,7 @@ impl Controller {
         if let Some((_, at)) = self.resume_at.as_mut() {
             *at = secs;
         } else if self.s.state.get_untracked() == PlaybackState::Playing {
-            self.audio.seek(secs);
+            self.audio.seek(Duration::from_secs(u64::from(secs)));
         } else {
             return;
         }
@@ -368,17 +366,36 @@ impl Controller {
             (started.elapsed().as_secs() % duration) as u32
         } else if !self.s.playing.get_untracked() {
             return;
+        } else if let Some(error) = self.audio.take_error() {
+            self.recover(error);
+            return;
         } else if self.audio.is_finished() {
             let item = self.queue.advance();
             self.play_or_stop(item);
             return;
         } else {
+            let position = self.audio.position().as_secs() as u32;
             match self.s.duration.get_untracked() {
-                0 => self.audio.position_secs(),
-                duration => self.audio.position_secs().min(duration),
+                0 => position,
+                duration => position.min(duration),
             }
         };
         self.s.position.set_if_changed(position);
+    }
+
+    /// The stream broke off, for example because its address expired: go on
+    /// from the same second with a new one.
+    fn recover(&mut self, error: PlaybackError) {
+        let Some(item) = self.queue.current().cloned() else {
+            return;
+        };
+        let position = self.s.position.get_untracked();
+        if !self.retry.again(&item.video_id, position) {
+            self.block(&item, error);
+            return;
+        }
+        self.resume_at = Some((item.video_id.clone(), position));
+        self.request(item);
     }
 
     // ---- Queue ---------------------------------------------------------------------------
