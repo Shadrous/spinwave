@@ -36,6 +36,8 @@ use crate::state::{Screen, Signals};
 const POLL_MS: u64 = 100;
 /// How often it wakes while a song plays.
 const TICK_MS: u64 = 1000;
+/// How often in a song's last seconds.
+const ENDING_MS: u64 = 50;
 const TOAST: Duration = Duration::from_millis(2800);
 
 /// A finished piece of background work.
@@ -45,6 +47,8 @@ enum Done {
     Songs(u64, Result<Vec<Track>, String>),
     Cards(u64, Vec<crate::state::Card>),
     Stream(player::StreamLoad),
+    /// Radio songs to follow the song of this stream token.
+    Refill(u64, Vec<crate::playback::queue::QueueItem>),
     SignInWindow(Option<String>),
     Toast(String),
 }
@@ -288,6 +292,7 @@ impl Controller {
                 Done::Songs(token, result) => self.finish_songs(token, result),
                 Done::Cards(token, cards) => self.finish_cards(token, cards),
                 Done::Stream(load) => self.finish_stream(load),
+                Done::Refill(token, songs) => self.finish_refill(token, songs),
                 Done::SignInWindow(header) => self.finish_sign_in_window(header),
                 Done::Toast(text) => self.toast(text),
             }
@@ -312,7 +317,10 @@ impl Controller {
             POLL_MS
         } else if self.s.playing.get_untracked() {
             let next_line = next_line.map_or(TICK_MS, |due| due.as_millis() as u64 + 1);
-            next_line.clamp(10, TICK_MS)
+            // Notice the end of the song at once, not up to a second late.
+            let left = self.s.duration.get_untracked();
+            let left = left.saturating_sub(self.s.position.get_untracked());
+            next_line.clamp(10, if left <= 2 { ENDING_MS } else { TICK_MS })
         } else if self.toast_until.is_some() {
             TICK_MS
         } else {
@@ -338,7 +346,9 @@ impl Controller {
         let volume = self.s.volume.get_untracked();
         if (volume - self.volume).abs() > f64::EPSILON {
             self.volume = volume;
-            self.audio.set_volume(volume as f32);
+            if !self.testing {
+                self.audio.set_volume(volume as f32);
+            }
         }
     }
 

@@ -216,6 +216,9 @@ pub struct Queue {
     /// Video ids played since launch or since the last full shuffle cycle.
     /// Never saved: a restart starts a fresh cycle.
     played: HashSet<String>,
+    /// The song shuffle chose to play next, while it's at the front of the
+    /// upcoming lane.
+    picked: Option<String>,
 }
 
 impl Default for Queue {
@@ -234,6 +237,7 @@ impl Queue {
             loop_mode: LoopMode::Off,
             rng: random_seed(),
             played: HashSet::new(),
+            picked: None,
         }
     }
 
@@ -248,7 +252,20 @@ impl Queue {
         self.current.as_mut()
     }
 
-    /// Next-up preview (the item Next would play, shuffle aside).
+    /// With shuffle on, choose the next song now rather than when it's due, so
+    /// that it can be shown and loaded ahead. Keeps an earlier choice.
+    pub fn pick_next(&mut self) {
+        let Some(front) = self.upcoming.front() else { return };
+        if !self.shuffle || self.picked.as_ref() == Some(&front.video_id) {
+            return;
+        }
+        let current = self.current.as_ref().map(|c| c.video_id.clone());
+        self.shuffle_to_front(current.as_deref());
+        self.picked = self.upcoming.front().map(|item| item.video_id.clone());
+    }
+
+    /// The item Next would play; with shuffle on, after a
+    /// [`Queue::pick_next`].
     pub fn next_up(&self) -> Option<&QueueItem> {
         self.upcoming.front()
     }
@@ -286,6 +303,7 @@ impl Queue {
             .iter()
             .position(|item| item.video_id == chosen.video_id)
             .unwrap_or(0);
+        self.picked = None;
         self.upcoming = unique.split_off(pos + 1).into();
         let current = unique.pop();
         self.history = unique;
@@ -320,6 +338,10 @@ impl Queue {
             }
         }
         let index = index.min(self.upcoming.len());
+        if index == 0 {
+            // Asked for by name: shuffle doesn't get to choose another.
+            self.picked = Some(item.video_id.clone());
+        }
         self.upcoming.insert(index, item);
         index
     }
@@ -382,6 +404,7 @@ impl Queue {
     /// current one but never played into the lane, so the random pick
     /// covers the whole list.
     pub fn set_shuffle(&mut self, shuffle: bool) {
+        self.picked = None;
         self.shuffle = shuffle;
         if shuffle {
             self.fold_unplayed_history();
@@ -428,12 +451,16 @@ impl Queue {
     /// Manual Next: like [`Queue::advance`] but never replays under `One`
     /// (the user asked for a different track).
     pub fn skip(&mut self) -> Option<QueueItem> {
-        let just_played = self.current.as_ref().map(|c| c.video_id.clone());
+        self.pick_next();
         if self.upcoming.is_empty() {
             if self.loop_mode == LoopMode::All
                 && (!self.history.is_empty() || self.current.is_some())
             {
+                let just_played = self.current.as_ref().map(|c| c.video_id.clone());
                 self.restart_all();
+                if self.shuffle {
+                    self.shuffle_to_front(just_played.as_deref());
+                }
             } else {
                 if let Some(cur) = self.current.take() {
                     self.history.push(cur);
@@ -441,9 +468,7 @@ impl Queue {
                 return None;
             }
         }
-        if self.shuffle {
-            self.shuffle_to_front(just_played.as_deref());
-        }
+        self.picked = None;
         let item = self.upcoming.pop_front()?;
         if let Some(cur) = self.current.take() {
             self.history.push(cur);
@@ -725,6 +750,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn what_shuffle_announces_is_what_plays() {
+        for _ in 0..50 {
+            let mut q = queued(&["a", "b", "c", "d", "e", "f"]);
+            q.set_shuffle(true);
+            for _ in 0..6 {
+                q.pick_next();
+                let next = q.next_up().unwrap().video_id.clone();
+                q.pick_next();
+                assert_eq!(q.skip().unwrap().video_id, next);
+            }
+        }
+        // Looking ahead from the last song doesn't start the list over.
+        let mut q = queued(&["a", "b", "c"]);
+        q.set_shuffle(true);
+        for _ in 0..3 {
+            assert!(q.skip().is_some());
+            q.pick_next();
+            q.pick_next();
+        }
+        assert!(q.skip().is_none());
+        let mut q = queued(&["a", "b", "c", "d"]);
+        q.set_shuffle(true);
+        q.pick_next();
+        q.insert_upcoming(item("x"), 0);
+        q.pick_next();
+        assert_eq!(q.skip().unwrap().video_id, "x", "play next means next");
+        q.pick_next();
+        let gone = q.next_up().unwrap().video_id.clone();
+        q.take_upcoming(&gone);
+        q.pick_next();
+        let next = q.next_up().unwrap().video_id.clone();
+        assert_ne!(next, gone);
+        assert_eq!(q.skip().unwrap().video_id, next);
     }
 
     #[test]

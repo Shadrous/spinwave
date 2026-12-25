@@ -27,7 +27,6 @@ pub(super) struct Pending {
 pub(super) struct StreamLoad {
     token: u64,
     ticket: Result<StreamTicket, PlaybackError>,
-    refill: Vec<QueueItem>,
 }
 
 pub(super) fn track(item: &QueueItem) -> Track {
@@ -138,22 +137,35 @@ impl Controller {
             start_at,
         });
         let started = worker("playback-load", &self.post, move |post| {
-            let mut load = StreamLoad {
-                token,
-                ticket: Err(PlaybackError::LoggedOut),
-                refill: Vec::new(),
-            };
-            if let Some((yt, runtime)) = client() {
-                let source = crate::playback::LiveUrlSource::new(&yt, &gate);
-                load.ticket = runtime.block_on(source.fetch_url(&video_id));
-                if load.ticket.is_ok() && need_refill {
-                    let limit = crate::playback::player::REFILL_LIMIT;
-                    load.refill = runtime
-                        .block_on(source.refill_tracks(&video_id, limit))
-                        .unwrap_or_default();
+            let send = |ticket| post.send(Done::Stream(StreamLoad { token, ticket }));
+            // Loaded ahead: no need for the keychain or the network.
+            let ready = crate::playback::cached_ticket(&video_id);
+            let waiting = ready.is_none();
+            if let Some(ticket) = ready {
+                send(Ok(ticket));
+                if !need_refill {
+                    return;
                 }
             }
-            post.send(Done::Stream(load));
+            let Some((yt, runtime)) = client() else {
+                if waiting {
+                    send(Err(PlaybackError::LoggedOut));
+                }
+                return;
+            };
+            let source = crate::playback::LiveUrlSource::new(&yt, &gate);
+            if waiting {
+                let ticket = runtime.block_on(source.fetch_url(&video_id));
+                let failed = ticket.is_err();
+                send(ticket);
+                if failed || !need_refill {
+                    return;
+                }
+            }
+            // The song needn't wait for the ones after it.
+            let limit = crate::playback::player::REFILL_LIMIT;
+            let songs = runtime.block_on(source.refill_tracks(&video_id, limit));
+            post.send(Done::Refill(token, songs.unwrap_or_default()));
         });
         if !started {
             if let Some(pending) = self.pending.take() {
@@ -199,7 +211,6 @@ impl Controller {
                 return;
             }
         };
-        self.queue.refill(load.refill);
         self.recent_plays
             .retain(|t| t.video_id != pending.item.video_id);
         self.recent_plays.insert(0, track(&pending.item));
@@ -224,9 +235,21 @@ impl Controller {
         self.save_queue();
     }
 
-    /// Fetch the next song's ticket in the background so Next starts at once.
+    pub(super) fn finish_refill(&mut self, token: u64, songs: Vec<QueueItem>) {
+        if token != self.stream_token || songs.is_empty() {
+            return;
+        }
+        self.queue.refill(songs);
+        self.refresh_queue_view();
+        self.prefetch_next();
+        self.save_queue();
+    }
+
+    /// Fetch the next song's ticket and first seconds in the background, so
+    /// that it starts at once.
     fn prefetch_next(&self) {
-        if self.prefs.low_performance {
+        let playing = self.s.state.get_untracked() == PlaybackState::Playing;
+        if self.prefs.low_performance || self.offline || !playing {
             return;
         }
         let Some(next) = self.queue.next_up().map(|i| i.video_id.clone()) else {
@@ -317,6 +340,7 @@ impl Controller {
         self.queue.set_shuffle(on);
         self.s.shuffle.set(on);
         self.refresh_queue_view();
+        self.prefetch_next();
     }
 
     pub fn cycle_loop(&mut self) {
@@ -335,7 +359,7 @@ impl Controller {
         self.seek(Duration::from_secs_f64(secs));
     }
 
-    pub(super) fn seek(&mut self, to: Duration) {
+    pub fn seek(&mut self, to: Duration) {
         // Stop short of the end, so aiming for the last seconds doesn't skip
         // the song. No limit while the length is unknown.
         let last = match self.s.duration.get_untracked() {
@@ -371,7 +395,7 @@ impl Controller {
     }
 
     /// Where the song is, in milliseconds.
-    pub(super) fn position_ms(&self) -> u32 {
+    pub fn position_ms(&self) -> u32 {
         if let Some(started) = self.simulated {
             let duration = u128::from(self.s.duration.get_untracked().max(1)) * 1000;
             return (started.elapsed().as_millis() % duration) as u32;
@@ -438,6 +462,7 @@ impl Controller {
         self.queue
             .insert_upcoming(item, if next { 0 } else { usize::MAX });
         self.refresh_queue_view();
+        self.prefetch_next();
         self.toast(if next {
             "Playing next"
         } else {
@@ -448,9 +473,11 @@ impl Controller {
     pub fn unqueue_song(&mut self, song: &Track) {
         self.queue.take_upcoming(&song.video_id);
         self.refresh_queue_view();
+        self.prefetch_next();
     }
 
     pub(super) fn refresh_queue_view(&mut self) {
+        self.queue.pick_next();
         let next = self.queue.next_up().map(|n| n.title.clone());
         let rows = if self.s.queue_open.get_untracked() {
             self.queue.upcoming_head(UP_NEXT_ROWS).map(track).collect()

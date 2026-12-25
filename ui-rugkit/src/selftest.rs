@@ -23,6 +23,8 @@ enum Step {
     Library,
     Playlist,
     History,
+    Ending,
+    Change,
     Soak,
     Done,
 }
@@ -31,6 +33,8 @@ pub struct SelfTest {
     step: Step,
     since: Instant,
     played: String,
+    /// When the song was last seen playing before the change.
+    ended: Instant,
 }
 
 impl SelfTest {
@@ -39,6 +43,7 @@ impl SelfTest {
             step: Step::Home,
             since: Instant::now(),
             played: String::new(),
+            ended: Instant::now(),
         }
     }
 
@@ -138,8 +143,27 @@ impl SelfTest {
                 let rows = s.history.with_untracked(|rows| rows.len());
                 if rows > 0 {
                     app.go(Screen::Home);
-                    self.go(Step::Soak, &format!("{rows} songs; playing for 120 s"));
+                    self.played = s.title.get_untracked();
+                    self.go(Step::Ending, &format!("{rows} songs"));
                 }
+            }
+            // Leave the next song time to load, then play out the last seconds.
+            Step::Ending if self.since.elapsed() > Duration::from_secs(10) => {
+                let next = s.next_title.get_untracked();
+                let length = u64::from(s.duration.get_untracked());
+                app.seek(Duration::from_secs(length.saturating_sub(5)));
+                self.ended = Instant::now();
+                self.go(Step::Change, &format!("next is {next:?}"));
+            }
+            Step::Change if s.title.get_untracked() == self.played => {
+                self.ended = Instant::now();
+            }
+            Step::Change if app.position_ms() > 0 => {
+                let started = Instant::now() - Duration::from_millis(app.position_ms().into());
+                let gap = started.saturating_duration_since(self.ended);
+                let title = s.title.get_untracked();
+                let found = format!("{title:?} heard after {} ms", gap.as_millis());
+                self.go(Step::Soak, &format!("{found}; playing for 120 s"));
             }
             Step::Soak if self.since.elapsed() > SOAK => {
                 let playing = s.playing.get_untracked();

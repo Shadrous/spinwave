@@ -30,9 +30,12 @@ const AHEAD: Duration = Duration::from_secs(4);
 const REFILL: Duration = Duration::from_millis(1500);
 /// Decoded before a new section is heard.
 const FIRST: Duration = Duration::from_millis(60);
-/// Samples per channel over which a seek blends into the new place (5 ms), so
-/// it doesn't click.
+/// Samples per channel over which sound fades in and out, and a seek blends
+/// into the new place (5 ms), so nothing clicks.
 const BLEND: usize = 256;
+/// The device runs on, silent, for this long after a stop or pause. Stopping
+/// it between two songs is heard as a pop on some speakers.
+const LINGER: Duration = Duration::from_secs(5);
 /// Frames per device callback, where the system allows it. The system's own
 /// choice wakes the callback far more often than music needs.
 const DEVICE_FRAMES: u32 = 1024;
@@ -63,15 +66,13 @@ struct Section {
     played: u64,
     /// The decoder has no more samples for it.
     ended: Arc<AtomicBool>,
-    /// Blend over from what was playing, rather than cut.
-    blend: bool,
 }
 
 impl Section {
     /// Nothing to hear yet; the position already counts as `request`'s.
-    fn silence(request: Request, blend: bool) -> Self {
+    fn silence(request: Request) -> Self {
         let samples = rtrb::RingBuffer::new(0).1;
-        Self { request, samples, played: 0, ended: Arc::default(), blend }
+        Self { request, samples, played: 0, ended: Arc::default() }
     }
 
     /// Copy what's there into `out`, whole frames only; returns the count.
@@ -145,36 +146,59 @@ struct Mixer {
     format: Format,
     section: Option<Section>,
     tail: [f32; BLEND * 8],
+    /// 0 while paused, 1 while playing, and between them for a moment.
+    gain: f32,
+    /// The last buffer ended in silence, so what follows has to fade in.
+    quiet: bool,
 }
 
 impl Mixer {
     fn new(shared: Arc<Shared>, format: Format) -> Self {
-        Self { shared, format, section: None, tail: [0.0; BLEND * 8] }
+        Self { shared, format, section: None, tail: [0.0; BLEND * 8], gain: 0.0, quiet: true }
     }
 
     fn fill(&mut self, out: &mut [f32]) {
         let channels = self.format.channels;
         out.fill(0.0);
+        let paused = self.shared.paused.load(Ordering::Relaxed);
         let mut tail = 0;
         // Busy for an instant while a section is handed over: next time, then.
         if let Ok(mut mailbox) = self.shared.mailbox.try_lock() {
             if let Some(next) = mailbox.next.take() {
-                if let Some(old) = self.section.as_mut().filter(|_| next.blend) {
+                // What a pause already silenced must not come back.
+                if let Some(old) = self.section.as_mut().filter(|_| self.gain > 0.0) {
                     let most = (BLEND * channels).min(self.tail.len()).min(out.len());
                     tail = old.read(&mut self.tail[..most], channels);
                 }
+                self.quiet |= tail == 0;
                 mailbox.spent = self.section.replace(next);
             }
         }
         let Some(section) = self.section.as_mut() else { return };
-        let n = section.read(out, channels);
+        if paused && self.gain == 0.0 {
+            self.quiet = true;
+            return;
+        }
+        // Going silent takes a moment of sound; the rest waits for the resume.
+        let most = if paused { out.len().min(BLEND * channels) } else { out.len() };
+        let n = section.read(&mut out[..most], channels);
+        if self.quiet {
+            for (i, sample) in out[..n.min(BLEND * channels)].iter_mut().enumerate() {
+                *sample *= (i / channels) as f32 / BLEND as f32;
+            }
+        }
+        self.quiet = n < out.len();
         for (i, old) in self.tail[..tail].iter().enumerate() {
             let new = (i / channels) as f32 / (tail / channels) as f32;
             out[i] = out[i] * new + old * (1.0 - new);
         }
         let volume = f32::from_bits(self.shared.volume.load(Ordering::Relaxed));
-        for sample in out.iter_mut() {
-            *sample *= volume;
+        let step = if paused { -1.0 } else { 1.0 } / BLEND as f32;
+        for frame in out.chunks_mut(channels) {
+            self.gain = (self.gain + step).clamp(0.0, 1.0);
+            for sample in frame {
+                *sample *= volume * self.gain;
+            }
         }
         let ms = section.played / channels as u64 * 1000 / u64::from(self.format.rate);
         let at = u64::from(section.request.at_ms).saturating_add(ms).min(u64::from(u32::MAX));
@@ -187,7 +211,9 @@ impl Mixer {
 
 /// The opened output device. It follows the system's default output.
 struct Output {
-    stream: cpal::Stream,
+    stream: Arc<Mutex<cpal::Stream>>,
+    /// Counts starts and stops, so that a late stop can tell it's outdated.
+    turn: Arc<AtomicU32>,
     /// The device went away.
     lost: Arc<AtomicBool>,
 }
@@ -225,7 +251,31 @@ impl Output {
         };
         let stream = build(&device, &config, mixer, Arc::clone(&lost))?;
         *shared.format.lock().unwrap_or_else(PoisonError::into_inner) = format;
-        Some(Self { stream, lost })
+        Some(Self { stream: Arc::new(Mutex::new(stream)), turn: Arc::default(), lost })
+    }
+
+    fn run(&self) -> bool {
+        let stream = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
+        self.turn.fetch_add(1, Ordering::Relaxed);
+        stream.play().is_ok()
+    }
+
+    /// Stop the device in a while, unless it's needed again by then. The mixer
+    /// has faded out long before.
+    fn rest(&self) -> bool {
+        let turn = self.turn.fetch_add(1, Ordering::Relaxed) + 1;
+        let (stream, now) = (Arc::downgrade(&self.stream), Arc::clone(&self.turn));
+        std::thread::Builder::new()
+            .name("audio-rest".into())
+            .spawn(move || {
+                std::thread::sleep(LINGER);
+                let Some(stream) = stream.upgrade() else { return };
+                let stream = stream.lock().unwrap_or_else(PoisonError::into_inner);
+                if now.load(Ordering::Relaxed) == turn {
+                    let _ = stream.pause();
+                }
+            })
+            .is_ok()
     }
 }
 
@@ -294,7 +344,7 @@ fn play_from(
     };
     // Don't keep playing the old place while this one downloads.
     if !song.prepare(request.at_ms) {
-        shared.hand_over(Section::silence(request, true));
+        shared.hand_over(Section::silence(request));
     }
     song.seek(request, request.at_ms)?;
 
@@ -305,7 +355,6 @@ fn play_from(
         samples: consumer,
         played: 0,
         ended: Arc::clone(&ended),
-        blend: true,
     });
     let refill = format.samples(REFILL);
     let mut batch = format.samples(FIRST);
@@ -451,7 +500,7 @@ impl AudioPlayer {
     }
 
     fn start(&mut self, stream: Arc<SongStream>, request: Request, paused: bool) -> Result<(), PlaybackError> {
-        self.shared.hand_over(Section::silence(request, false));
+        self.shared.hand_over(Section::silence(request));
         self.song = Some(Song { stream: Arc::clone(&stream), request });
         if !self.set_running(!paused) {
             self.stop();
@@ -486,7 +535,7 @@ impl AudioPlayer {
         }
         let Some(output) = &self.output else { return false };
         self.shared.paused.store(!run, Ordering::Relaxed);
-        if run { output.stream.play().is_ok() } else { output.stream.pause().is_ok() }
+        if run { output.run() } else { output.rest() }
     }
 
     pub fn pause(&mut self) {
@@ -505,9 +554,11 @@ impl AudioPlayer {
         if let Some(song) = self.song.take() {
             song.stream.close();
         }
+        // Only what still runs needs a rest: a paused one has it coming.
         if let Some(output) = &self.output {
-            self.shared.paused.store(true, Ordering::Relaxed);
-            let _ = output.stream.pause();
+            if !self.shared.paused.swap(true, Ordering::Relaxed) {
+                output.rest();
+            }
         }
     }
 
@@ -582,7 +633,7 @@ mod tests {
             let request = player.next_request(Duration::ZERO);
             let (url, _) = serve_slowly(song, lag);
             let stream = SongStream::plain(&url, request);
-            player.shared.hand_over(Section::silence(request, false));
+            player.shared.hand_over(Section::silence(request));
             player.song = Some(Song { stream: Arc::clone(&stream), request });
             let shared = Arc::clone(&player.shared);
             std::thread::spawn(move || decode_song(&stream, &shared));
@@ -663,8 +714,8 @@ mod tests {
         rig.until_heard();
         let old = rig.player.song.as_ref().unwrap().request;
         let new = rig.player.next_request(secs(7));
-        rig.player.shared.hand_over(Section::silence(new, false));
-        rig.player.shared.hand_over(Section::silence(old, true));
+        rig.player.shared.hand_over(Section::silence(new));
+        rig.player.shared.hand_over(Section::silence(old));
         rig.buffer();
         assert_eq!(rig.mixer.section.as_ref().unwrap().request, new);
     }
@@ -714,6 +765,94 @@ mod tests {
         assert_eq!(error, PlaybackError::Transport);
         assert_eq!(rig.player.take_error(), None);
         assert!(!rig.player.is_finished());
+    }
+
+    /// A mixer without a decode thread, and a player to steer it.
+    fn bare() -> (AudioPlayer, Mixer) {
+        let player = AudioPlayer::new();
+        player.shared.volume.store(1.0f32.to_bits(), Ordering::Relaxed);
+        player.shared.paused.store(false, Ordering::Relaxed);
+        let mixer = Mixer::new(Arc::clone(&player.shared), FORMAT);
+        (player, mixer)
+    }
+
+    /// One second at a constant, loud level, where any cut is a pop.
+    fn loud(request: Request) -> Section {
+        let (mut producer, samples) = rtrb::RingBuffer::new(96_000);
+        while producer.push(0.8).is_ok() {}
+        Section { samples, ..Section::silence(request) }
+    }
+
+    fn mix(mixer: &mut Mixer) -> Vec<f32> {
+        let mut out = vec![9.0; 1024 * FORMAT.channels];
+        mixer.fill(&mut out);
+        out
+    }
+
+    /// The largest step between neighbouring frames, starting from `before`.
+    fn jump(before: f32, out: &[f32]) -> f32 {
+        let left = out.iter().step_by(FORMAT.channels).copied();
+        let steps = std::iter::once(before).chain(left.clone()).zip(left);
+        steps.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_song_starts_without_a_pop() {
+        let (mut player, mut mixer) = bare();
+        let request = player.next_request(Duration::ZERO);
+        player.shared.hand_over(Section::silence(request));
+        assert_eq!(jump(0.0, &mix(&mut mixer)), 0.0);
+        player.shared.hand_over(loud(request));
+        let out = mix(&mut mixer);
+        assert!(jump(0.0, &out) < 0.02, "a jump of {}", jump(0.0, &out));
+        assert_eq!(out.last(), Some(&0.8));
+    }
+
+    #[test]
+    fn a_song_change_has_no_pop() {
+        let (mut player, mut mixer) = bare();
+        let old = player.next_request(Duration::ZERO);
+        player.shared.hand_over(loud(old));
+        mix(&mut mixer);
+        // At once, then with the stop heard first, as while a song loads.
+        for stop_first in [false, true] {
+            let mut before = 0.8;
+            if stop_first {
+                player.shared.paused.store(true, Ordering::Relaxed);
+                let out = mix(&mut mixer);
+                assert!(jump(before, &out) < 0.02, "a jump of {}", jump(before, &out));
+                before = 0.0;
+                assert_eq!(out.last(), Some(&before));
+                player.shared.paused.store(false, Ordering::Relaxed);
+            }
+            let new = player.next_request(Duration::ZERO);
+            player.shared.hand_over(Section::silence(new));
+            let out = mix(&mut mixer);
+            assert!(jump(before, &out) < 0.02, "a jump of {}", jump(before, &out));
+            assert_eq!(out.last(), Some(&0.0));
+            assert!(!stop_first || out.iter().all(|s| *s == 0.0), "the old song came back");
+            player.shared.hand_over(loud(new));
+            let out = mix(&mut mixer);
+            assert!(jump(0.0, &out) < 0.02);
+        }
+    }
+
+    #[test]
+    fn pausing_fades_and_loses_no_sound() {
+        let (mut player, mut mixer) = bare();
+        let request = player.next_request(Duration::ZERO);
+        player.shared.hand_over(loud(request));
+        mix(&mut mixer);
+        player.shared.paused.store(true, Ordering::Relaxed);
+        let out = mix(&mut mixer);
+        assert!(jump(0.8, &out) < 0.02);
+        let played = mixer.section.as_ref().unwrap().played;
+        assert!(mix(&mut mixer).iter().all(|s| *s == 0.0));
+        assert_eq!(mixer.section.as_ref().unwrap().played, played, "paused, yet it went on");
+        player.shared.paused.store(false, Ordering::Relaxed);
+        let out = mix(&mut mixer);
+        assert!(jump(0.0, &out) < 0.02);
+        assert_eq!(out.last(), Some(&0.8));
     }
 
     #[test]

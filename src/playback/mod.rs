@@ -11,7 +11,7 @@
 //!   never render them, and `reqwest` errors (which embed URLs) are mapped
 //!   to static strings before crossing into logs or UI.
 //! - googlevideo URLs expire: a ticket is fetched per play (prefetched
-//!   tickets live 90 s in memory), so HTTP 403 ([`classify_stream_status`],
+//!   tickets live an hour in memory), so HTTP 403 ([`classify_stream_status`],
 //!   [`PlaybackError::ExpiredUrl`]) surfaces as a fail-closed error.
 //! - Legal: NO download / persist / export of media bytes, NO offline
 //!   caching, NO ad-strip / ad-skip / ad-block logic — anywhere, every
@@ -215,9 +215,11 @@ async fn prefetch_ticket(ticket: &mut StreamTicket) {
 
 /// Short-lived ticket cache: makes Next/Previous instant when the queue's
 /// neighbours were prefetched. URLs live in memory only and expire quickly;
-/// a stale entry just fails closed at the media edge and is refetched.
-const TICKET_TTL: Duration = Duration::from_secs(90);
-const TICKET_CACHE_MAX: usize = 8;
+/// a stale entry just fails closed at the media edge and is refetched. The next
+/// song's ticket is fetched when the current one starts, so it has to outlive
+/// that song. Each holds up to [`PREFETCH_BYTES`].
+const TICKET_TTL: Duration = Duration::from_secs(3600);
+const TICKET_CACHE_MAX: usize = 4;
 
 static TICKET_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (Instant, StreamTicket)>>> =
     std::sync::OnceLock::new();

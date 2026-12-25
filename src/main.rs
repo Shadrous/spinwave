@@ -429,6 +429,7 @@ impl Backend {
     /// Refresh the next-up preview + count from the queue WITHOUT emitting
     /// signals (unit-testable offline; slots emit after calling this).
     fn refresh_queue_view(&mut self) {
+        self.queue.pick_next();
         match self.queue.next_up() {
             Some(next) => {
                 self.next_title = next.title.clone();
