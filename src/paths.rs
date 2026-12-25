@@ -11,6 +11,7 @@ fn base(xdg_var: &str, home_sub: &str, windows_var: &str) -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(home_sub)))
 }
 
+#[cfg(not(test))]
 pub fn config_home() -> Option<PathBuf> {
     let home_sub = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" };
     base("XDG_CONFIG_HOME", home_sub, "APPDATA")

@@ -20,7 +20,7 @@
 //!   via the client's memory jar, so cross-domain sends are exact.
 //!   Secrets stay in memory only, never logged.
 //!
-//! P1 skeleton: consumed by P2 callers; no `qml/` changes.
+//! P1 skeleton: consumed by P2 callers.
 // FIXME(P2): use this for visitor-id refresh + any non-`YTMusic` InnerTube GETs.
 
 use std::time::Duration;

@@ -21,9 +21,9 @@ def shape(font, name):
 
 
 # Include quoted icon names in bindings, branches, and model entries. An
-# upstream icon name shapes into a single ligature; other QML strings do not.
+# upstream icon name shapes into a single ligature; other strings do not.
 candidates = set()
-for view in (root / "qml").glob("*.qml"):
+for view in (root / "src/views").glob("*.rs"):
     candidates.update(re.findall(r'"([a-z][a-z0-9_]+)"', view.read_text(encoding="utf-8")))
 
 symbols = {}

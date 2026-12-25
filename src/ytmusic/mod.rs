@@ -6,8 +6,8 @@
 //!   (see [`PremiumGate::can_fetch_playback_url`](crate::premium_gate::PremiumGate::can_fetch_playback_url)).
 //!   Blocked calls return [`FetchError`] without touching the network.
 //! - Live `fetch_*` wrappers take `&YTMusic` and parse with the same
-//!   `from_json` constructors the mocks use. The QML model slots
-//!   (`TrackModel::load_home` / `search`, ...) reach them through the
+//!   `from_json` constructors the mocks use. The controller
+//!   reaches them through the
 //!   `live_*` entry points, which restore the keyring session into an
 //!   ephemeral client ([`live_client`]) and return Rust-decided status
 //!   lines. Mock entry points (`*_mock`) are offline-test-only — the live
@@ -60,12 +60,11 @@ pub fn check_gate(gate: &PremiumGate) -> Result<(), FetchError> {
     }
 }
 
-/// Rebuild a fetch gate from the QML `gateStatus` string.
+/// Rebuild a fetch gate from its status string.
 ///
-/// Thin IPC only: the authoritative decision lives in `Backend.gate` (set by
-/// the live fail-closed probe); QML forwards its string form blindly as the
-/// `gate_status` arg of the `load_home` / `search` slots, and Rust re-checks
-/// it here BEFORE any keyring or network touch. Only `"premium"` passes;
+/// Thin IPC only: the authoritative decision lives in the controller's gate (set by
+/// the live fail-closed probe); it reaches the loaders in string form as their
+/// `gate_status` argument and is checked again here BEFORE any keyring or network touch. Only `"premium"` passes;
 /// `"upgradeRequired"` maps to UpgradeRequired, anything else (including
 /// `""`) maps to LoggedOut. Pure, unit-tested.
 pub fn gate_from_status_str(s: &str) -> PremiumGate {
@@ -112,7 +111,7 @@ pub fn gate_from_status_str(s: &str) -> PremiumGate {
 }
 
 /// User-facing message for a fetch failure. Carries no secrets, no URLs —
-/// safe to log and to bind in QML status labels.
+/// safe to log and to show in status labels.
 pub fn fetch_error_message(e: FetchError) -> String {
     match e {
         FetchError::LoggedOut => "Sign in to load your music.".to_string(),

@@ -72,8 +72,6 @@ pub enum AuthError {
     Client(String),
     /// Pasted headers lack browser-cookie credentials.
     MissingCookie,
-    /// Operation needs a logged-in session.
-    NotLoggedIn,
 }
 
 impl std::fmt::Display for AuthError {
@@ -85,7 +83,6 @@ impl std::fmt::Display for AuthError {
                 f,
                 "browser cookie missing (need a signed-in Cookie header with {PROOF_COOKIE})"
             ),
-            Self::NotLoggedIn => write!(f, "not logged in"),
         }
     }
 }
@@ -431,7 +428,6 @@ mod tests {
     fn error_display_carries_no_secrets() {
         let errs = [
             AuthError::MissingCookie,
-            AuthError::NotLoggedIn,
             AuthError::Client("invalid browser headers".to_string()),
             AuthError::Keyring("No matching credential found".to_string()),
         ];
@@ -554,7 +550,6 @@ mod tests {
         // AuthError paths are static.
         for e in [
             AuthError::MissingCookie,
-            AuthError::NotLoggedIn,
             AuthError::Client("invalid browser headers".to_string()),
             AuthError::Keyring("No matching credential found".to_string()),
         ] {

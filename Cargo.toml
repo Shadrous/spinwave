@@ -1,17 +1,31 @@
 [package]
 name = "spinwave"
+default-run = "spinwave"
 version = "0.1.2"
 edition = "2021"
 license = "MIT"
+publish = false
+description = "A fast desktop client for YouTube Music Premium."
+
+[[bin]]
+name = "spinwave"
+path = "src/main.rs"
+
+# The sign-in window, kept out of the app so it never loads a web view.
+[[bin]]
+name = "spinwave-sign-in"
+path = "src/bin/spinwave-sign-in.rs"
+
+[features]
+# Log what the heap holds and choose the allocator at launch; see src/diag.rs.
+diag = ["dep:mimalloc", "dep:libmimalloc-sys"]
 
 [dependencies]
+# To try local rugkit changes, build with
+# --config 'patch."https://github.com/Shadrous/rugkit".rugkit.path="<checkout>/crates/rugkit"'
+rugkit = { git = "https://github.com/Shadrous/rugkit" }
 bytes = "1"
-qtbridge = "=0.2.0"
-cxx = "1"
-linkme = "0.3"
-# P1 (user-approved): InnerTube client + HTTP + secrets. Float versions only.
 ytmusic-rs = "0.1"
-# P3 (user-approved): audio playback. Float versions only.
 # Sound output and decoding (src/playback/audio.rs, decode.rs).
 cpal = "0.17"
 rtrb = "0.3"
@@ -21,18 +35,16 @@ reqwest = { version = "0.12", features = ["json", "cookies", "native-tls-alpn"] 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 keyring = "4"
-# User-approved 2026-10-25: OS media controls (MPRIS on Linux, SMTC on
-# Windows, Now Playing on macOS). zbus backend: no libdbus headers needed.
+# Media keys and Now Playing.
 souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
-
-[build-dependencies]
-qtbridge-build-utils = "=0.2.0"
-
-# Browser sign-in uses the system WebView2 or WKWebView on a separate event loop.
-# Linux uses the WebKitGTK helper.
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-wry = { version = "0.57", default-features = false }
-tao = "0.37"
+# The sign-in window only (src/bin/spinwave-sign-in.rs).
+wry = { version = "0.58", default-features = false }
+tao = "0.38"
+# Only for `--features diag` (src/diag.rs).
+mimalloc = { version = "0.1", default-features = false, optional = true }
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"], optional = true }
+# PNG output for `--snapshot` (rugkit already builds this crate).
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Keeps target/ small: line numbers for our backtraces, no debug info for deps.
 [profile.dev]
@@ -42,5 +54,6 @@ debug = "line-tables-only"
 debug = false
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 strip = "symbols"
+codegen-units = 1

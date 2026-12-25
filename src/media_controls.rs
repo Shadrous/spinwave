@@ -97,7 +97,7 @@ impl Media {
     }
 }
 
-/// This process's visible top-level window (the Qt main window): Windows
+/// This process's visible top-level window (the main window): Windows
 /// media controls attach to a window.
 #[cfg(all(windows, not(test)))]
 fn main_window() -> Option<*mut std::ffi::c_void> {

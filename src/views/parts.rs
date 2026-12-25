@@ -16,7 +16,7 @@ const TEXT_FONT: &str = "Roboto";
 const TITLE_FONT: &str = "Google Sans Flex";
 const ICON_FONT: &str = "Material Symbols Rounded";
 
-/// Load the fonts the Qt app bundles: from this app's bundle, then
+/// Load the bundled fonts: from this app's bundle, then
 /// `$SPINWAVE_FONTS`, then the installed app.
 pub fn load_fonts() {
     let mut dirs: Vec<PathBuf> = Vec::new();

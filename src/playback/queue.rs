@@ -11,9 +11,6 @@
 //!   `get_watch_playlist` rows and only unseen `video_id`s are appended.
 //! - No network, no media bytes, no URLs here — items carry metadata
 //!   (`video_id` for InnerTube lookups) only. All covered by offline tests.
-//!
-//! P4 gaps: persist queue across restarts (library/polish); surface the
-//! queue into the QML popup model from the controller snapshot.
 
 use std::collections::hash_map::RandomState;
 use std::collections::{HashSet, VecDeque};
@@ -39,7 +36,8 @@ pub struct QueueItem {
 }
 
 impl QueueItem {
-    /// Minimal constructor for tests / controller plumbing.
+    /// Minimal constructor for tests.
+    #[cfg(test)]
     pub fn new(
         video_id: impl Into<String>,
         title: impl Into<String>,
@@ -133,26 +131,6 @@ impl From<&crate::models::Track> for QueueItem {
     }
 }
 
-/// Rows a list model handed over for the next queue (see
-/// [`stage_rows`]): the model copies its rows here and Backend takes them,
-/// so playing from a 5,000-row playlist never serializes it to JSON.
-static STAGED: std::sync::Mutex<Vec<QueueItem>> = std::sync::Mutex::new(Vec::new());
-
-/// Replace the staged rows (a list model's `stageQueue`).
-pub fn stage_rows(items: Vec<QueueItem>) {
-    if let Ok(mut staged) = STAGED.lock() {
-        *staged = items;
-    }
-}
-
-/// Take the staged rows, leaving none behind.
-pub fn take_staged() -> Vec<QueueItem> {
-    STAGED
-        .lock()
-        .map(|mut s| std::mem::take(&mut *s))
-        .unwrap_or_default()
-}
-
 /// Parse `m:ss` / `h:mm:ss` labels into seconds. Garbage becomes 0
 /// (fail-safe: unknown length never blocks the queue). Pure, unit-tested.
 pub fn parse_duration_label(s: &str) -> u32 {
@@ -171,7 +149,7 @@ pub fn parse_duration_label(s: &str) -> u32 {
     total
 }
 
-/// Loop mode. QML strings are `"off" | "all" | "one"`.
+/// Loop mode. Its labels are `"off" | "all" | "one"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LoopMode {
     #[default]
@@ -244,12 +222,6 @@ impl Queue {
     /// Currently playing item, if any.
     pub fn current(&self) -> Option<&QueueItem> {
         self.current.as_ref()
-    }
-
-    /// Currently playing item, mutable (e.g. forget its playlist id once
-    /// it's removed from that playlist).
-    pub fn current_mut(&mut self) -> Option<&mut QueueItem> {
-        self.current.as_mut()
     }
 
     /// With shuffle on, choose the next song now rather than when it's due, so
@@ -346,17 +318,6 @@ impl Queue {
         index
     }
 
-    /// Move the upcoming row at `from` so it sits at `to` (both clamped).
-    /// `to` counts positions in the lane as it is before the move, so
-    /// dropping on the gap below a row lands right after it.
-    pub fn move_upcoming(&mut self, from: usize, to: usize) -> bool {
-        let Some(item) = self.upcoming.get(from).cloned() else {
-            return false;
-        };
-        self.insert_upcoming(item, to);
-        true
-    }
-
     /// Metadata-only JSON for one queue row (no URLs/secrets). Used to fill
     /// the queue popup's model.
     pub fn to_json(item: &QueueItem) -> serde_json::Value {
@@ -389,7 +350,7 @@ impl Queue {
         Some((items, index))
     }
 
-    /// Current + upcoming count (for the `queueCount` QML prop).
+    /// Current + upcoming count.
     pub fn len(&self) -> usize {
         usize::from(self.current.is_some()) + self.upcoming.len()
     }
@@ -622,18 +583,6 @@ mod tests {
         // Re-adding an upcoming song moves it (gap after "b" = index 3).
         q.insert_upcoming(item("a"), 3);
         assert_eq!(lane(&q), ["x", "b", "a", "c", "y"]);
-    }
-
-    #[test]
-    fn move_upcoming_drops_into_gaps() {
-        let mut q = queued(&["a", "b", "c", "d"]);
-        // Drag "a" to the gap after "c".
-        assert!(q.move_upcoming(0, 3));
-        assert_eq!(lane(&q), ["b", "c", "a", "d"]);
-        // Drag "d" to the top.
-        assert!(q.move_upcoming(3, 0));
-        assert_eq!(lane(&q), ["d", "b", "c", "a"]);
-        assert!(!q.move_upcoming(9, 0));
     }
 
     #[test]

@@ -17,13 +17,15 @@
 //!   caching, NO ad-strip / ad-skip / ad-block logic — anywhere, every
 //!   milestone (see `crate::legal`).
 //!
-//! Wiring: the `Backend` singleton (`src/main.rs`) runs [`LiveUrlSource`]
+//! Wiring: the controller (`src/controller/player.rs`) runs [`LiveUrlSource`]
 //! on worker threads and hands tickets to [`audio::AudioPlayer`].
+
+/// Radio refill page size for `get_watch_playlist`.
+pub const REFILL_LIMIT: usize = 25;
 
 pub mod audio;
 mod decode;
 mod mp4;
-pub mod player;
 pub mod queue;
 mod resample;
 mod stream;
@@ -67,7 +69,7 @@ impl std::fmt::Display for PlaybackError {
 
 impl std::error::Error for PlaybackError {}
 
-/// QML-facing playback state. Serialized via [`PlaybackState::as_str`].
+/// Playback state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlaybackState {
     #[default]
@@ -77,32 +79,6 @@ pub enum PlaybackState {
     Paused,
     UpgradeRequired,
     Error,
-}
-
-impl PlaybackState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Stopped => "stopped",
-            Self::Loading => "loading",
-            Self::Playing => "playing",
-            Self::Paused => "paused",
-            Self::UpgradeRequired => "upgrade",
-            Self::Error => "error",
-        }
-    }
-
-    /// Unknown input falls back to `Stopped` (fail-safe: no phantom state).
-    pub fn from_str(s: &str) -> Self {
-        match s {
-            "stopped" => Self::Stopped,
-            "loading" => Self::Loading,
-            "playing" => Self::Playing,
-            "paused" => Self::Paused,
-            "upgrade" => Self::UpgradeRequired,
-            "error" => Self::Error,
-            _ => Self::Stopped,
-        }
-    }
 }
 
 /// Short-lived stream ticket: ONE googlevideo URL held IN MEMORY ONLY.
@@ -662,14 +638,6 @@ mod tests {
             Some("https://mock.invalid/m4a")
         );
         assert!(pick_audio_url(&serde_json::json!({})).is_none());
-    }
-
-    #[test]
-    fn playback_state_strings_roundtrip() {
-        assert_eq!(PlaybackState::Playing.as_str(), "playing");
-        assert_eq!(PlaybackState::UpgradeRequired.as_str(), "upgrade");
-        assert_eq!(PlaybackState::from_str("upgrade"), PlaybackState::UpgradeRequired);
-        assert_eq!(PlaybackState::from_str("bogus"), PlaybackState::Stopped);
     }
 
     #[test]

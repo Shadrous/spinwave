@@ -1,19 +1,10 @@
 //! Browse rows (`Track`, `Album`, `Artist`) and the pure JSON parsing that
-//! fills them. UI-toolkit free: the Qt shell derives `QModelItem` on these
-//! (under `cfg(spinwave_qt)`, set by `build.rs`), and the rugkit shell in
-//! `ui-rugkit/` includes this file directly.
+//! fills them.
 
-// The Qt derive expands to unqualified `QModelItem` and `HashMap` names.
-#[cfg(spinwave_qt)]
-use std::collections::HashMap;
-
-#[cfg(spinwave_qt)]
-use qtbridge::QModelItem;
 /// A track row: roles are `title`, `artist`, `album`, `video_id`, `duration`,
 /// `thumbnail_url` (live art; empty → wash fallback), plus `artist_id` /
 /// `album_id` (open the artist / album page; empty when unknown) and
 /// `set_video_id` (the row's id inside an owned playlist; empty elsewhere).
-#[cfg_attr(spinwave_qt, derive(QModelItem))]
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Track {
     pub title: String,
@@ -29,7 +20,6 @@ pub struct Track {
 
 /// An album card: roles are `title`, `artist`, `browse_id`, `year`,
 /// `thumbnail_url` (live art; empty → wash fallback).
-#[cfg_attr(spinwave_qt, derive(QModelItem))]
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Album {
     pub title: String,
@@ -41,7 +31,6 @@ pub struct Album {
 
 /// An artist row: roles are `name`, `channel_id`, `subscribers`,
 /// `thumbnail_url` (live art; empty → wash fallback).
-#[cfg_attr(spinwave_qt, derive(QModelItem))]
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Artist {
     pub name: String,
@@ -125,8 +114,8 @@ pub(crate) fn album_name_from_json(v: &ytmusicapi::Json) -> String {
         .unwrap_or_default()
 }
 
-/// Format seconds as `m:ss` (total minutes, no hour rollover — mirrors the
-/// QML `fmt` lane and `crate::format_time`). Pure, unit-tested.
+/// Format seconds as `m:ss` (total minutes, no hour rollover).
+/// Pure, unit-tested.
 pub fn format_duration_secs(secs: u32) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
@@ -308,8 +297,8 @@ impl Track {
         }
     }
 
-    /// Flat metadata-only row (the shape `from_json` reads back): what QML
-    /// models, the queue and the disk cache pass around.
+    /// Flat metadata-only row (the shape `from_json` reads back): what the
+    /// queue and the disk cache pass around.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "video_id": self.video_id,
@@ -369,6 +358,7 @@ impl Artist {
 }
 
 /// Mock `browse`-shaped JSON fixture (`ytmusicapi::Json`, offline).
+#[cfg(test)]
 pub fn mock_browse_json() -> ytmusicapi::Json {
     serde_json::json!({
         "tracks": [
@@ -395,6 +385,7 @@ pub fn mock_browse_json() -> ytmusicapi::Json {
 }
 
 /// Parse tracks out of [`mock_browse_json`]-shaped JSON (shared with live).
+#[cfg(test)]
 pub fn tracks_from_json(json: &ytmusicapi::Json) -> Vec<Track> {
     json.get("tracks")
         .and_then(|x| x.as_array())
@@ -404,22 +395,6 @@ pub fn tracks_from_json(json: &ytmusicapi::Json) -> Vec<Track> {
                 .filter(|t| t.is_renderable())
                 .collect()
         })
-        .unwrap_or_default()
-}
-
-/// Parse albums out of [`mock_browse_json`]-shaped JSON (shared with live).
-pub fn albums_from_json(json: &ytmusicapi::Json) -> Vec<Album> {
-    json.get("albums")
-        .and_then(|x| x.as_array())
-        .map(|xs| xs.iter().map(Album::from_json).collect())
-        .unwrap_or_default()
-}
-
-/// Parse artists out of [`mock_browse_json`]-shaped JSON (shared with live).
-pub fn artists_from_json(json: &ytmusicapi::Json) -> Vec<Artist> {
-    json.get("artists")
-        .and_then(|x| x.as_array())
-        .map(|xs| xs.iter().map(Artist::from_json).collect())
         .unwrap_or_default()
 }
 
@@ -567,16 +542,7 @@ pub fn artists_from_search(results: &ytmusicapi::JsonList) -> Vec<Artist> {
 }
 
 /// Mock track rows (offline).
+#[cfg(test)]
 pub fn mock_tracks() -> Vec<Track> {
     tracks_from_json(&mock_browse_json())
-}
-
-/// Mock album cards (offline).
-pub fn mock_albums() -> Vec<Album> {
-    albums_from_json(&mock_browse_json())
-}
-
-/// Mock artist rows (offline).
-pub fn mock_artists() -> Vec<Artist> {
-    artists_from_json(&mock_browse_json())
 }

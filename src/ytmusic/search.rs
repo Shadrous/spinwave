@@ -45,31 +45,10 @@ fn search_cache() -> &'static std::sync::Mutex<Option<SearchCache>> {
     SEARCH_CACHE.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-/// Background search-load state, polled by QML.
-#[derive(Clone)]
-enum SearchLoadState {
-    Idle,
-    Loading(u64),
-    Ready(u64),
-    Failed(u64, String),
-}
-
-static SEARCH_LOAD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static SEARCH_LOAD_STATE: std::sync::OnceLock<std::sync::Mutex<SearchLoadState>> =
-    std::sync::OnceLock::new();
-
-fn search_load_state() -> &'static std::sync::Mutex<SearchLoadState> {
-    SEARCH_LOAD_STATE.get_or_init(|| std::sync::Mutex::new(SearchLoadState::Idle))
-}
-
-/// Drop cached search rows and supersede any in-flight search.
+/// Drop cached search rows.
 pub fn clear_search_cache() {
-    SEARCH_LOAD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut cache) = search_cache().lock() {
         *cache = None;
-    }
-    if let Ok(mut state) = search_load_state().lock() {
-        *state = SearchLoadState::Idle;
     }
 }
 
@@ -132,76 +111,6 @@ fn fetch_search_payload(
             (Err(error), Err(_)) => Err(fetch_error_message(error)),
         }
     })
-}
-
-/// Start a background search; returns a generation token for polling.
-pub fn start_search_load(query: &str, gate_status: &str) -> u64 {
-    let token = SEARCH_LOAD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let gate = super::gate_from_status_str(gate_status);
-    if let Err(error) = super::check_gate(&gate) {
-        if let Ok(mut state) = search_load_state().lock() {
-            *state = SearchLoadState::Failed(token, fetch_error_message(error));
-        }
-        return token;
-    }
-    let key = query.trim().to_string();
-    if let Ok(cache) = search_cache().lock() {
-        if let Some(entry) = cache.as_ref() {
-            if entry.query == key && entry.fetched.elapsed() < SEARCH_TTL {
-                drop(cache);
-                if let Ok(mut state) = search_load_state().lock() {
-                    *state = SearchLoadState::Ready(token);
-                }
-                return token;
-            }
-        }
-    }
-    if let Ok(mut state) = search_load_state().lock() {
-        *state = SearchLoadState::Loading(token);
-    }
-    let query = query.to_string();
-    let gate_status = gate_status.to_string();
-    let spawned = std::thread::Builder::new()
-        .name("search-load".to_string())
-        .spawn(move || {
-            let fetched = fetch_search_payload(&query, &gate_status);
-            if SEARCH_LOAD_GEN.load(std::sync::atomic::Ordering::SeqCst) != token {
-                return;
-            }
-            let next = match fetched {
-                Ok((songs, mixed)) => {
-                    store_search_cache(query.trim().to_string(), songs, mixed);
-                    SearchLoadState::Ready(token)
-                }
-                Err(msg) => SearchLoadState::Failed(token, msg),
-            };
-            if let Ok(mut state) = search_load_state().lock() {
-                *state = next;
-            }
-        });
-    if spawned.is_err() {
-        if let Ok(mut state) = search_load_state().lock() {
-            *state = SearchLoadState::Failed(
-                token,
-                "Couldn't search. Check your connection and try again.".to_string(),
-            );
-        }
-    }
-    token
-}
-
-/// Poll a background search: `"loading" | "ready" | "error:<msg>" | "stale"`.
-pub fn search_load_status(token: u64) -> String {
-    let state = search_load_state()
-        .lock()
-        .map(|state| state.clone())
-        .unwrap_or(SearchLoadState::Idle);
-    match state {
-        SearchLoadState::Loading(t) if t == token => "loading".to_string(),
-        SearchLoadState::Ready(t) if t == token => "ready".to_string(),
-        SearchLoadState::Failed(t, msg) if t == token => format!("error:{msg}"),
-        _ => "stale".to_string(),
-    }
 }
 
 /// Cached rows for one lane, fetching once on a miss. Gate checked before
@@ -396,13 +305,13 @@ fn search_status_line(count: usize, noun: &str, query: &str) -> String {
     }
 }
 
-/// Empty query means "reset to home" (decided here in Rust, not in QML).
+/// Empty query means "reset to home".
 fn is_home_reset(query: &str) -> bool {
     query.trim().is_empty()
 }
 
 /// LIVE search tracks: session → gate → `search` → rows. Empty query reloads
-/// home. `Ok` carries rows + the QML status line; `Err` the failure line.
+/// home. `Ok` carries rows + the status line; `Err` the failure line.
 /// Blocked gates return before any keyring/network touch.
 pub fn live_search_tracks(query: &str, gate_status: &str) -> Result<(Vec<Track>, String), String> {
     if is_home_reset(query) {
@@ -549,12 +458,6 @@ mod tests {
             assert!(live_search_albums("deniz", blocked).is_err());
             assert!(live_search_artists("deniz", blocked).is_err());
         }
-    }
-
-    #[test]
-    fn blocked_search_load_reports_error_without_network() {
-        let token = start_search_load("deniz", "loggedOut");
-        assert!(search_load_status(token).starts_with("error:"));
     }
 }
 

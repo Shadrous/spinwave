@@ -101,7 +101,7 @@ impl Controller {
         }
     }
 
-    /// The Qt shell's `request_playback`: gate first, then fetch the stream
+    /// Start `item`: gate first, then fetch the stream
     /// ticket on a worker. Stale workers lose to the newest token.
     fn request(&mut self, item: QueueItem) {
         if self.offline {
@@ -163,7 +163,7 @@ impl Controller {
                 }
             }
             // The song needn't wait for the ones after it.
-            let limit = crate::playback::player::REFILL_LIMIT;
+            let limit = crate::playback::REFILL_LIMIT;
             let songs = runtime.block_on(source.refill_tracks(&video_id, limit));
             post.send(Done::Refill(token, songs.unwrap_or_default()));
         });

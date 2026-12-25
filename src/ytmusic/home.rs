@@ -3,7 +3,7 @@
 //! Every entry point calls `super::check_gate` before touching data. The
 //! `live_*` entry points additionally restore the keyring session into an
 //! ephemeral client (see [`super::live_client`]) and return Rust-decided
-//! status lines for the QML status labels — failures are explicit, never
+//! status lines for the status labels — failures are explicit, never
 //! silent mocks. `*_mock` entry points are offline-test-only.
 
 use crate::models::{Album, Artist, Track};
@@ -16,85 +16,23 @@ use super::{FetchError, fetch_error_message, live_client};
 /// Rows per live home fetch (shelf count passed to `get_home`).
 pub const HOME_LIMIT: usize = 10;
 
-/// How long one `get_home` response serves tracks/albums/artists and repeated
-/// QML loads. The three model slots share this cache, so a gate change costs
-/// ONE network call instead of three; app startup/login repeats hit it too.
-const HOME_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+/// The last home shelves, shared by the songs, albums and artists so that they
+/// cost one request together.
+static HOME_CACHE: std::sync::Mutex<Option<Vec<serde_json::Value>>> = std::sync::Mutex::new(None);
 
-struct HomeCache {
-    fetched: std::time::Instant,
-    // Loaded from disk: shown at once, but always refreshed.
-    stale: bool,
-    shelves: Vec<serde_json::Value>,
-}
-
-static HOME_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<HomeCache>>> =
-    std::sync::OnceLock::new();
-
-fn home_cache() -> &'static std::sync::Mutex<Option<HomeCache>> {
-    HOME_CACHE.get_or_init(|| std::sync::Mutex::new(None))
-}
-
-/// Background home-load state, polled by QML so the network fetch never
-/// blocks the UI thread.
-#[derive(Clone)]
-enum HomeLoadState {
-    Idle,
-    Loading(u64),
-    // Old rows are on hand (memory/disk) while a refresh runs.
-    Cached(u64),
-    Ready(u64),
-    Failed(u64, String),
-}
-
-static HOME_LOAD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static HOME_LOAD_STATE: std::sync::OnceLock<std::sync::Mutex<HomeLoadState>> =
-    std::sync::OnceLock::new();
-
-fn home_load_state() -> &'static std::sync::Mutex<HomeLoadState> {
-    HOME_LOAD_STATE.get_or_init(|| std::sync::Mutex::new(HomeLoadState::Idle))
-}
-
-/// Drop the cached home shelves (account switch / logout) and supersede any
-/// in-flight background load, whose result must not land in the new session.
+/// Drop the cached home shelves (account switch / logout).
 pub fn clear_home_cache() {
-    HOME_LOAD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    if let Ok(mut cache) = home_cache().lock() {
+    if let Ok(mut cache) = HOME_CACHE.lock() {
         *cache = None;
     }
     crate::disk_cache::remove("home");
-    if let Ok(mut state) = home_load_state().lock() {
-        *state = HomeLoadState::Idle;
-    }
 }
 
 fn store_home_cache(shelves: Vec<serde_json::Value>) {
     crate::disk_cache::write("home", &serde_json::Value::Array(shelves.clone()));
-    if let Ok(mut cache) = home_cache().lock() {
-        *cache = Some(HomeCache {
-            fetched: std::time::Instant::now(),
-            stale: false,
-            shelves,
-        });
+    if let Ok(mut cache) = HOME_CACHE.lock() {
+        *cache = Some(shelves);
     }
-}
-
-/// Rows on hand: `Some(true)` fresh, `Some(false)` stale (show + refresh),
-/// `None` nothing yet. Seeds memory from the disk copy on first use.
-fn home_rows_on_hand() -> Option<bool> {
-    let mut cache = home_cache().lock().ok()?;
-    if cache.is_none() {
-        if let Some(serde_json::Value::Array(shelves)) = crate::disk_cache::read("home") {
-            *cache = Some(HomeCache {
-                fetched: std::time::Instant::now(),
-                stale: true,
-                shelves,
-            });
-        }
-    }
-    cache
-        .as_ref()
-        .map(|entry| !entry.stale && entry.fetched.elapsed() < HOME_TTL)
 }
 
 /// Fetch the live shelves WITHOUT touching the cache (background thread).
@@ -163,93 +101,15 @@ fn take_page(
     }
 }
 
-/// Start a background home fetch; returns a generation token for polling.
-/// Only the newest generation may publish its shelves/state, so a login or
-/// logout during a fetch cannot show the previous account's rows.
-pub fn start_home_load(gate_status: &str) -> u64 {
-    let token = HOME_LOAD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let gate = super::gate_from_status_str(gate_status);
-    if let Err(error) = super::check_gate(&gate) {
-        if let Ok(mut state) = home_load_state().lock() {
-            *state = HomeLoadState::Failed(token, fetch_error_message(error));
-        }
-        return token;
-    }
-    // Fresh rows answer immediately; stale rows (old memory or the disk
-    // copy) show at once while a background refresh runs.
-    let on_hand = home_rows_on_hand();
-    if on_hand == Some(true) {
-        if let Ok(mut state) = home_load_state().lock() {
-            *state = HomeLoadState::Ready(token);
-        }
-        return token;
-    }
-    let have_rows = on_hand.is_some();
-    if let Ok(mut state) = home_load_state().lock() {
-        *state = if have_rows {
-            HomeLoadState::Cached(token)
-        } else {
-            HomeLoadState::Loading(token)
-        };
-    }
-    let gate = gate_status.to_string();
-    let spawned = std::thread::Builder::new()
-        .name("home-load".to_string())
-        .spawn(move || {
-            let fetched = fetch_home_shelves(&gate);
-            if HOME_LOAD_GEN.load(std::sync::atomic::Ordering::SeqCst) != token {
-                return;
-            }
-            let next = match fetched {
-                Ok(shelves) => {
-                    store_home_cache(shelves);
-                    HomeLoadState::Ready(token)
-                }
-                // Offline with saved rows: keep showing them.
-                Err(_) if have_rows => HomeLoadState::Ready(token),
-                Err(msg) => HomeLoadState::Failed(token, msg),
-            };
-            if let Ok(mut state) = home_load_state().lock() {
-                *state = next;
-            }
-        });
-    if spawned.is_err() {
-        if let Ok(mut state) = home_load_state().lock() {
-            *state = HomeLoadState::Failed(
-                token,
-                "Couldn't load music. Check your connection and try again.".to_string(),
-            );
-        }
-    }
-    token
-}
-
-/// Poll a background load: `"loading" | "cached" | "ready" | "error:<msg>" |
-/// "stale"`. `cached` = old rows are fillable now, a refresh follows.
-pub fn home_load_status(token: u64) -> String {
-    let state = home_load_state()
-        .lock()
-        .map(|state| state.clone())
-        .unwrap_or(HomeLoadState::Idle);
-    match state {
-        HomeLoadState::Loading(t) if t == token => "loading".to_string(),
-        HomeLoadState::Cached(t) if t == token => "cached".to_string(),
-        HomeLoadState::Ready(t) if t == token => "ready".to_string(),
-        HomeLoadState::Failed(t, msg) if t == token => format!("error:{msg}"),
-        _ => "stale".to_string(),
-    }
-}
-
-/// Home shelves for the three model lanes: whatever the loader left in
-/// the cache (fresh or stale; [`start_home_load`] owns freshness), else one
+/// Home shelves for the three model lanes: the cached ones, else one
 /// fetch. Gate-checked before the cache is read, so a blocked session never
 /// sees saved rows. `Err` carries the display-ready failure line.
 pub fn live_home_shelves(gate_status: &str) -> Result<Vec<serde_json::Value>, String> {
     let gate = super::gate_from_status_str(gate_status);
     super::check_gate(&gate).map_err(fetch_error_message)?;
-    if let Ok(cache) = home_cache().lock() {
-        if let Some(entry) = cache.as_ref() {
-            return Ok(entry.shelves.clone());
+    if let Ok(cache) = HOME_CACHE.lock() {
+        if let Some(shelves) = cache.as_ref() {
+            return Ok(shelves.clone());
         }
     }
     let shelves = fetch_home_shelves(gate_status)?;
@@ -283,7 +143,7 @@ fn live_runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 /// LIVE home tracks: session → gate → `get_home` → rows. `Ok` carries the
-/// rows plus the QML status line; `Err` carries the display-ready failure
+/// rows plus the status line; `Err` carries the display-ready failure
 /// line (callers clear the model). Blocked gates return before any
 /// keyring/network touch.
 pub fn live_home_tracks(gate_status: &str) -> Result<(Vec<Track>, String), String> {

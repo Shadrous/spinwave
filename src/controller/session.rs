@@ -9,8 +9,7 @@ use crate::auth::{KeyringStore, Session};
 use crate::premium_gate::{GateStatus, Playability, PremiumGate, PremiumSignals, ProbeReport};
 use crate::state::SignIn;
 
-/// How long a saved gate result may stand in for the launch probe (the Qt
-/// shell's `SESSION_CACHE_MAX_AGE_SECS`).
+/// How long a saved gate result may stand in for the launch probe.
 const SAVED_SESSION_MAX_AGE_SECS: u64 = 3 * 24 * 3600;
 
 /// What a session check found.
@@ -27,7 +26,7 @@ pub(super) struct Probe {
     report: Option<ProbeReport>,
 }
 
-/// The Qt shell's `run_probe`: live gate probe plus the account name.
+/// Live gate probe plus the account name.
 fn probe(session: &Session, yt: &ytmusicapi::YTMusic) -> Probe {
     let mut probe = Probe {
         logged_in: session.is_logged_in(),

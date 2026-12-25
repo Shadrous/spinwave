@@ -1,9 +1,7 @@
 //! The app behind the screen: session, lists, playback and account actions.
 //!
-//! This is the Qt shell's `Backend` (`../../../src/main.rs`) without the Qt
-//! polling slots, driving the same shared modules: the keyring session, the
-//! fail-closed Premium gate, `LiveUrlSource`, the shuffle queue and the lean
-//! audio backend. Nothing here bypasses the gate: playback is checked before
+//! It drives the keyring session, the fail-closed Premium gate,
+//! `LiveUrlSource`, the queue and the audio backend. Nothing here bypasses the gate: playback is checked before
 //! the stream request and again before the audio backend gets the ticket.
 //!
 //! Workers report through [`Post`], which wakes the window. [`Controller::pump`]
