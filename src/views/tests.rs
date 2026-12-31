@@ -33,8 +33,10 @@ pub(super) fn app() -> (Ctx, Harness) {
 /// Click as the app does: the pointer's place is noted before the view sees
 /// the event.
 fn click(cx: &Ctx, ui: &mut Harness, x: f64, y: f64) {
-    cx.pointer.set(Point::new(x, y));
-    ui.click_point(Point::new(x, y));
+    // Heights are for the Mac's 32-pixel strip at the top.
+    let at = Point::new(x, y - 32.0 + crate::state::TITLE_BAR);
+    cx.pointer.set(at);
+    ui.click_point(at);
     ui.settle();
 }
 
