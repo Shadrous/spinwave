@@ -43,11 +43,14 @@ This is an unofficial client and is not affiliated with or endorsed by Google or
 
 ## Installing
 
-Spinwave runs on macOS 13 or later. Download it from [GitHub Releases](https://github.com/Shadrous/spinwave/releases) once a release after 0.1.2 is out, or [build it](#building).
+Spinwave runs on macOS 13 or later.
 
-Unzip the Apple silicon (`arm64`) or Intel (`x86_64`) archive and move `Spinwave.app` to Applications. Spinwave uses the native title bar, tiling, and full-screen controls, and follows the system appearance by default. The bundles are ad-hoc signed. If macOS blocks the first launch, you can approve it in System Settings → Privacy & Security.
+1. Download the [latest release](https://github.com/Shadrous/spinwave/releases/latest): `Spinwave-macos-arm64.zip` for Apple silicon, `Spinwave-macos-x86_64.zip` for Intel.
+2. Unzip it and move `Spinwave.app` to Applications.
 
-0.1.2 and earlier are the previous, Qt-based app. Their Windows and Linux packages stay available there, but aren't updated.
+Spinwave uses the native title bar, tiling, and full-screen controls, and follows the system appearance by default. The bundles are ad-hoc signed. If macOS blocks the first launch, you can approve it in System Settings → Privacy & Security.
+
+**Windows and Linux:** 0.2.0 and later are macOS only for now (see [To do](#to-do)). The last packages for them are in [0.1.2](https://github.com/Shadrous/spinwave/releases/tag/v0.1.2), the previous, Qt-based app, which isn't updated anymore.
 
 ## Building
 
