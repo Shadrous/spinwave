@@ -37,29 +37,41 @@ Native Rust from the sound to the pixels, in Material 3 Expressive.
 - **Streams only.** Nothing is downloaded, saved or exported. Stream URLs live in memory only and are never logged or written to disk.
 - **Secrets stay in your OS keyring.** Sign-in happens in a separate browser window, so your password never touches the app. The resulting session cookie goes straight to the system keyring, and logs are redacted.
 - **Lyrics come from [LRCLIB](https://lrclib.net)**, a free, open lyrics database, or else from YouTube Music. Opening the lyrics sends the song's title, artist and length to LRCLIB, and nothing about you or your account.
-- **Cache is metadata only.** It holds titles, ids and artwork links. On macOS the cache lives in `~/Library/Caches/spinwave/` and settings live in `~/Library/Application Support/spinwave/`.
+- **Cache is metadata only.** It holds titles, ids and artwork links. On macOS the cache lives in `~/Library/Caches/spinwave/` and settings live in `~/Library/Application Support/spinwave/`; on Windows they are in `%LOCALAPPDATA%\spinwave` and `%APPDATA%\spinwave`.
 
 This is an unofficial client and is not affiliated with or endorsed by Google or YouTube.
 
 ## Installing
 
-Spinwave runs on macOS 13 or later.
+Get the [latest release](https://github.com/Shadrous/spinwave/releases/latest).
 
-1. Download the [latest release](https://github.com/Shadrous/spinwave/releases/latest): `Spinwave-macos-arm64.zip` for Apple silicon, `Spinwave-macos-x86_64.zip` for Intel.
+**macOS 13 or later**
+
+1. Download `Spinwave-macos-arm64.zip` for Apple silicon or `Spinwave-macos-x86_64.zip` for Intel.
 2. Unzip it and move `Spinwave.app` to Applications.
 
-Spinwave uses the native title bar, tiling, and full-screen controls, and follows the system appearance by default. The bundles are ad-hoc signed. If macOS blocks the first launch, you can approve it in System Settings → Privacy & Security.
+The bundles are ad-hoc signed. If macOS blocks the first launch, you can approve it in System Settings → Privacy & Security.
 
-**Windows and Linux:** 0.2.0 and later are macOS only for now (see [To do](#to-do)). The last packages for them are in [0.1.2](https://github.com/Shadrous/spinwave/releases/tag/v0.1.2), the previous, Qt-based app, which isn't updated anymore.
+**Windows 10 or 11 (64-bit), from 0.2.1**
+
+1. Download `Spinwave-windows-x64.zip` and unzip it where you want to keep it.
+2. Run `spinwave.exe` in the `Spinwave` folder. Keep the files together.
+
+The app isn't signed, so SmartScreen may warn at the first launch: choose More info → Run anyway. Signing in uses Microsoft's WebView2, which Windows 11 has and most Windows 10 PCs do too.
+
+**Linux:** not yet (see [To do](#to-do)). The last package is in [0.1.2](https://github.com/Shadrous/spinwave/releases/tag/v0.1.2), the previous, Qt-based app, which isn't updated anymore.
+
+Spinwave uses each system's own window controls and follows its light or dark appearance by default.
 
 ## Building
 
-You need macOS, stable Rust 1.98 or later and the Xcode Command Line Tools.
+You need stable Rust 1.98 or later, and the Xcode Command Line Tools on macOS or the Visual Studio C++ build tools on Windows.
 
 ```sh
 bash packaging/fetch-fonts.sh fonts                 # once: the fonts the app uses
 SPINWAVE_FONTS=fonts cargo run --release
 bash packaging/macos/bundle.sh target/dist          # package it as Spinwave.app
+bash packaging/windows/bundle.sh target/dist        # on Windows, from Git Bash
 ```
 
 `cargo run --release -- --offline` shows cached lists only, without the keychain or the network.
@@ -84,7 +96,7 @@ Playback uses YouTube's InnerTube player API. Audio is fetched in 128 KiB ranges
 
 ## To do
 
-- **Windows and Linux.** rugkit only opens windows on macOS so far. Once it does on the others, Spinwave follows.
+- **Linux.** rugkit runs on macOS and Windows so far. Once it does on Linux, Spinwave follows.
 
 ## License
 
