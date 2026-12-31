@@ -12,7 +12,8 @@ trap 'rm -rf "$tmp"' EXIT
 curl -fsSL --retry 5 --retry-all-errors -o "$tmp/dxc.zip" \
     "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.dxc/$version/microsoft.direct3d.dxc.$version.nupkg"
 echo "$sum *$tmp/dxc.zip" | sha256sum -c -
-unzip -qj "$tmp/dxc.zip" build/native/bin/x64/dxcompiler.dll 'LICEN*-*.txt' -d "$tmp"
+# Git Bash has no unzip.
+(cd "$tmp" && 7z e -bso0 dxc.zip build/native/bin/x64/dxcompiler.dll 'LICEN*-*.txt')
 cp "$tmp/dxcompiler.dll" "$out/"
 for text in "$tmp"/LICEN*-*.txt; do
     cp "$text" "$out/dxcompiler-$(basename "$text")"
