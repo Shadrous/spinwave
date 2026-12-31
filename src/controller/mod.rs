@@ -382,10 +382,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        // They keep coming, never early. A busy machine may be late with them.
+        let start = Instant::now();
         ticker.set(20);
-        std::thread::sleep(Duration::from_millis(210));
+        while wakes.load(Ordering::Relaxed) < 5 {
+            assert!(start.elapsed() < Duration::from_secs(10), "no more ticks");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let ticks = wakes.load(Ordering::Relaxed);
-        assert!((4..=10).contains(&ticks), "{ticks} ticks");
+        let most = start.elapsed().as_millis() as u64 / 20;
+        assert!(ticks <= most, "{ticks} ticks, {most} at most");
         ticker.set(0);
         std::thread::sleep(Duration::from_millis(30));
         let ticks = wakes.load(Ordering::Relaxed);
