@@ -2,7 +2,7 @@
 # Build and package the app for Windows, from Git Bash there:
 # packaging/windows/bundle.sh <output folder>
 # Makes the folder Spinwave and Spinwave-windows-x64.zip there.
-# Fonts are copied from $SPINWAVE_FONTS when set, otherwise downloaded.
+# Downloads the shader compiler, and the fonts unless $SPINWAVE_FONTS has them.
 set -euo pipefail
 out="${1:?usage: bundle.sh <output folder>}"
 mkdir -p "$out"
@@ -19,6 +19,7 @@ cargo build --release --locked
 mkdir -p "$app"
 cp "${CARGO_TARGET_DIR:-target}"/release/spinwave{,-sign-in}.exe "$app/"
 cp LICENSE "$app/Spinwave-LICENSE.txt"
+bash packaging/windows/fetch-dxc.sh "$app"
 if [[ -n "${SPINWAVE_FONTS:-}" ]]; then
     cp -r "$SPINWAVE_FONTS" "$app/fonts"
 else
