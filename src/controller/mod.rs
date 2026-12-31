@@ -273,6 +273,17 @@ impl Controller {
         self.restore_session();
     }
 
+    /// The window is on screen. Windows ties media keys to a visible window, so
+    /// they couldn't be hooked up in [`Controller::attach`].
+    pub fn window_shown(&mut self) {
+        if self.media.is_none() && !self.offline {
+            if let Some(wake) = self.post.wake.clone() {
+                self.media = Media::start(move || wake.wake());
+                self.sync_media(true);
+            }
+        }
+    }
+
     /// Move finished background work into signals and advance the position.
     /// Called on every wake and before every frame.
     pub fn pump(&mut self) {

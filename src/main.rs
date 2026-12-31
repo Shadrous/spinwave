@@ -12,6 +12,9 @@
 //! `--offline --simulate-playing`, `--snapshot out.png` (see `snapshot.rs`)
 //! and `SPINWAVE_SELFTEST=1` (see `selftest.rs`).
 
+// No console window beside the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod art;
 mod auth;
 mod colors;
@@ -199,6 +202,7 @@ impl App for Spinwave {
     fn frame_presented(&mut self, _frame: &FrameInfo) {
         if !self.first_frame {
             self.first_frame = true;
+            self.cx.app.borrow_mut().window_shown();
             eprintln!("first-frame-ms {}", self.launched.elapsed().as_millis());
         }
     }

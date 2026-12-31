@@ -4461,7 +4461,7 @@ checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 [[package]]
 name = "rugkit"
 version = "0.1.0"
-source = "git+https://github.com/Shadrous/rugkit#ca9e4ab8240e654b5a93c951dd59e0f6ea512c28"
+source = "git+https://github.com/Shadrous/rugkit?branch=windows#3509e9bda4e8900208847ce4c5641c86a3ea0da2"
 dependencies = [
  "rugkit-reactive",
  "rugkit-render",
@@ -4472,7 +4472,7 @@ dependencies = [
 [[package]]
 name = "rugkit-layout"
 version = "0.1.0"
-source = "git+https://github.com/Shadrous/rugkit#ca9e4ab8240e654b5a93c951dd59e0f6ea512c28"
+source = "git+https://github.com/Shadrous/rugkit?branch=windows#3509e9bda4e8900208847ce4c5641c86a3ea0da2"
 dependencies = [
  "taffy",
 ]
@@ -4480,12 +4480,12 @@ dependencies = [
 [[package]]
 name = "rugkit-reactive"
 version = "0.1.0"
-source = "git+https://github.com/Shadrous/rugkit#ca9e4ab8240e654b5a93c951dd59e0f6ea512c28"
+source = "git+https://github.com/Shadrous/rugkit?branch=windows#3509e9bda4e8900208847ce4c5641c86a3ea0da2"
 
 [[package]]
 name = "rugkit-render"
 version = "0.1.0"
-source = "git+https://github.com/Shadrous/rugkit#ca9e4ab8240e654b5a93c951dd59e0f6ea512c28"
+source = "git+https://github.com/Shadrous/rugkit?branch=windows#3509e9bda4e8900208847ce4c5641c86a3ea0da2"
 dependencies = [
  "log",
  "parley",
@@ -4496,7 +4496,7 @@ dependencies = [
 [[package]]
 name = "rugkit-shell"
 version = "0.1.0"
-source = "git+https://github.com/Shadrous/rugkit#ca9e4ab8240e654b5a93c951dd59e0f6ea512c28"
+source = "git+https://github.com/Shadrous/rugkit?branch=windows#3509e9bda4e8900208847ce4c5641c86a3ea0da2"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4506,13 +4506,14 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "pollster 1.0.3",
  "rugkit-render",
+ "windows 0.62.2",
  "winit",
 ]
 
 [[package]]
 name = "rugkit-widgets"
 version = "0.1.0"
-source = "git+https://github.com/Shadrous/rugkit#ca9e4ab8240e654b5a93c951dd59e0f6ea512c28"
+source = "git+https://github.com/Shadrous/rugkit?branch=windows#3509e9bda4e8900208847ce4c5641c86a3ea0da2"
 dependencies = [
  "image",
  "log",
@@ -5023,6 +5024,7 @@ dependencies = [
  "symphonia",
  "tao",
  "tokio",
+ "winresource",
  "wry",
  "ytmusic-rs",
 ]
@@ -5744,7 +5746,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "vello"
 version = "0.12.1"
-source = "git+https://github.com/Shadrous/rugkit#ca9e4ab8240e654b5a93c951dd59e0f6ea512c28"
+source = "git+https://github.com/Shadrous/rugkit?branch=windows#3509e9bda4e8900208847ce4c5641c86a3ea0da2"
 dependencies = [
  "bytemuck",
  "futures-intrusive",
@@ -5754,7 +5756,7 @@ dependencies = [
  "skrifa 0.50.0",
  "static_assertions",
  "thiserror 2.0.21",
- "vello_encoding 0.12.1 (git+https://github.com/Shadrous/rugkit)",
+ "vello_encoding 0.12.1 (git+https://github.com/Shadrous/rugkit?branch=windows)",
  "vello_shaders",
  "wgpu",
 ]
@@ -5776,7 +5778,7 @@ dependencies = [
 [[package]]
 name = "vello_encoding"
 version = "0.12.1"
-source = "git+https://github.com/Shadrous/rugkit#ca9e4ab8240e654b5a93c951dd59e0f6ea512c28"
+source = "git+https://github.com/Shadrous/rugkit?branch=windows#3509e9bda4e8900208847ce4c5641c86a3ea0da2"
 dependencies = [
  "bytemuck",
  "guillotiere",
@@ -6758,6 +6760,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml",
+ "version_check",
 ]
 
 [[package]]

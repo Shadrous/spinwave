@@ -581,7 +581,7 @@ impl Controller {
 
     /// Tell Now Playing about the current song (changes only, or always with
     /// `force`, such as after a seek).
-    fn sync_media(&mut self, force: bool) {
+    pub(super) fn sync_media(&mut self, force: bool) {
         let Some(media) = self.media.as_mut() else {
             return;
         };

@@ -10,8 +10,9 @@ use crate::playback::PlaybackState;
 
 // Layout the views and the controller agree on, in logical pixels.
 pub const GAP: f64 = 12.0;
-/// Kept free at the top for the window's own buttons.
-pub const TITLE_BAR: f64 = 32.0;
+/// Kept free at the top: on macOS for the window's own buttons, elsewhere as a
+/// margin under the title bar.
+pub const TITLE_BAR: f64 = if cfg!(target_os = "macos") { 32.0 } else { GAP };
 pub const RAIL_WIDTH: f64 = 80.0;
 pub const COVER_WIDTH: f64 = 360.0;
 pub const QUEUE_WIDTH: f64 = 340.0;

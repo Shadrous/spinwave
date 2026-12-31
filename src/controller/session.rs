@@ -208,7 +208,7 @@ impl Controller {
         self.cancel_sign_in();
         self.s.sign_in_open.set(true);
         let child = std::env::current_exe().and_then(|exe| {
-            Command::new(exe.with_file_name("spinwave-sign-in"))
+            Command::new(exe.with_file_name(format!("spinwave-sign-in{}", std::env::consts::EXE_SUFFIX)))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .spawn()

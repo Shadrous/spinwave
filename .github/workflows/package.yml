@@ -41,3 +41,35 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/Spinwave-macos-${{ matrix.arch }}.zip
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked
+      - name: Build and bundle
+        run: bash packaging/windows/bundle.sh dist
+      # The packaged app, opened for real, without an account.
+      - name: Open the app
+        shell: pwsh
+        run: ./packaging/windows/photograph.ps1 dist/Spinwave/spinwave.exe shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-shots
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spinwave-windows-x64
+          path: dist/Spinwave-windows-x64.zip
+          if-no-files-found: error
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Spinwave-windows-x64.zip

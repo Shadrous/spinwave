@@ -16,12 +16,14 @@ const TEXT_FONT: &str = "Roboto";
 const TITLE_FONT: &str = "Google Sans Flex";
 const ICON_FONT: &str = "Material Symbols Rounded";
 
-/// Load the bundled fonts: from this app's bundle, then
+/// Load the bundled fonts: from this app's bundle or folder, then
 /// `$SPINWAVE_FONTS`, then the installed app.
 pub fn load_fonts() {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
-        dirs.extend(exe.parent().map(|dir| dir.join("../Resources/fonts")));
+        if let Some(dir) = exe.parent() {
+            dirs.extend([dir.join("../Resources/fonts"), dir.join("fonts")]);
+        }
     }
     dirs.extend(std::env::var_os("SPINWAVE_FONTS").map(PathBuf::from));
     dirs.push("/Applications/Spinwave.app/Contents/Resources/fonts".into());

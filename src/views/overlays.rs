@@ -197,6 +197,15 @@ fn sign_in_status(cx: &Ctx) -> Stack {
     .visible(move || s.sign_in.get() != SignIn::Idle)
 }
 
+/// Where the session is kept.
+const KEYRING: &str = if cfg!(target_os = "macos") {
+    "your Mac's keychain"
+} else if cfg!(windows) {
+    "Windows Credential Manager"
+} else {
+    "your system keyring"
+};
+
 pub fn sign_in_dialog(cx: &Ctx) -> Modal<Stack> {
     let c = colors();
     let s = cx.s;
@@ -205,8 +214,10 @@ pub fn sign_in_dialog(cx: &Ctx) -> Modal<Stack> {
         "Sign in to YouTube Music",
         (
             note(
-                "A separate sign-in window opens. Your password never reaches this app; the \
-                 session is kept in your Mac's keychain.",
+                format!(
+                    "A separate sign-in window opens. Your password never reaches this app; the \
+                     session is kept in {KEYRING}."
+                ),
                 14.0,
             )
             .width(420.0),
@@ -233,9 +244,11 @@ pub fn cookie_dialog(cx: &Ctx) -> Modal<Stack> {
         "Sign in with a cookie",
         (
             note(
-                "In a browser signed in at music.youtube.com, open the developer tools, pick any \
-                 request to music.youtube.com and copy its Cookie header. It goes only to your \
-                 Mac's keychain and YouTube Music.",
+                format!(
+                    "In a browser signed in at music.youtube.com, open the developer tools, pick \
+                     any request to music.youtube.com and copy its Cookie header. It goes only to \
+                     {KEYRING} and YouTube Music."
+                ),
                 14.0,
             )
             .width(420.0),

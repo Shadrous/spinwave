@@ -2,6 +2,8 @@
 //! the cookie header it prints once, and never loads a web view itself. The
 //! window and its rules are in `../sign_in.rs`.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[allow(dead_code, unused_imports)]
 #[path = "../auth/mod.rs"]
 mod auth;

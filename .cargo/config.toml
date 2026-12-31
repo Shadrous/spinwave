@@ -1,0 +1,3 @@
+# Windows: the C runtime goes inside the programs, so there is nothing to install first.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
