@@ -29,14 +29,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --locked
+      # Not in target/: the cache would bring back the last run's app.
       - name: Build and bundle
-        run: bash packaging/macos/bundle.sh target/dist
+        run: bash packaging/macos/bundle.sh dist
       - uses: actions/upload-artifact@v4
         with:
           name: Spinwave-macos-${{ matrix.arch }}
-          path: target/dist/Spinwave-macos-${{ matrix.arch }}.zip
+          path: dist/Spinwave-macos-${{ matrix.arch }}.zip
           if-no-files-found: error
       - if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/dist/Spinwave-macos-${{ matrix.arch }}.zip
+          files: dist/Spinwave-macos-${{ matrix.arch }}.zip
